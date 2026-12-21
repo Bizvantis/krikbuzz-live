@@ -1,0 +1,51 @@
+# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
+# Creates the web service + Postgres (+ optional Key Value for Redis).
+# Secrets marked sync:false are entered in the dashboard, never committed.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free # free sleeps after 15 min idle: use 'starter' or an uptime pinger on /api/health
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: '22'
+      - key: DATABASE_URL
+        fromDatabase:
+          name: krikbuzz-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: INSTANCE_ID
+        value: render-1
+      - key: SIM_BALL_MS
+        value: '2500'
+      - key: SIM_OVERS
+        value: '10'
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DEMO_FAN_EMAIL
+        sync: false
+      - key: DEMO_FAN_PASSWORD
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_API_KEY
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+
+databases:
+  - name: krikbuzz-db
+    plan: free
+    databaseName: krikbuzz
