@@ -1,13 +1,21 @@
 // Service worker: offline scorecard + wicket push notifications.
 //  - App shell (HTML) is network-first with a cached fallback.
 //  - Hashed /assets/* are cache-first (they never change).
-//  - GET /api/matches/<id> (the scorecard snapshot) is network-first and the
-//    last good copy is served when offline, so the scorecard still opens.
-const VERSION = 'kb-v1';
-const SHELL = ['/', '/manifest.webmanifest', '/icon.svg'];
+//  - The scorecard itself is saved by the app in localStorage after every ball
+//    (see lib/useMatch.js), so there is one offline copy and it is never stale.
+const VERSION = 'kb-v2';
+const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
+
+/** Cache the shell plus the JS and CSS it links to, so ONE online visit is enough to work offline. */
+async function precache() {
+  const cache = await caches.open(VERSION);
+  await cache.addAll(SHELL);
+  const html = await (await cache.match('/')).text();
+  await cache.addAll([...new Set(html.match(/\/assets\/[^"']+/g) ?? [])]);
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(precache().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -51,7 +59,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(networkFirst(request, '/'));
   } else if (url.pathname.startsWith('/assets/')) {
     event.respondWith(cacheFirst(request));
-  } else if (/^\/api\/matches\/[^/]+$/.test(url.pathname)) {
+  } else if (SHELL.includes(url.pathname)) {
     event.respondWith(networkFirst(request));
   }
 });
@@ -65,8 +73,8 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(data.title || 'Krikbuzz Live', {
       body: data.body || '',
       tag: data.tag,
-      icon: '/icon.svg',
-      badge: '/icon.svg',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       data: { url: data.url || '/' },
     }),
   );

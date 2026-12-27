@@ -28,6 +28,24 @@ const initial = {
   events: [], // transient UI events (toasts, flashes)
 };
 
+/** The scorecard saved on this device: what an offline fan sees. */
+function readSaved(id) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SNAPSHOT_KEY(id)));
+    return saved?.state && saved.latestSeq ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function save(id, { state, balls, latestSeq, lastResult }) {
+  try {
+    localStorage.setItem(SNAPSHOT_KEY(id), JSON.stringify({ state, balls: balls.slice(-150), latestSeq, lastResult, savedAt: Date.now() }));
+  } catch {
+    // Storage full or blocked (private mode): offline just won't have a copy.
+  }
+}
+
 let eventId = 0;
 const withEvent = (s, e) => ({ ...s, events: [...s.events.slice(-4), { id: ++eventId, ...e }] });
 
@@ -83,7 +101,7 @@ function reducer(s, a) {
       if (s.chat.some((m) => m.id === a.message.id)) return s;
       return { ...s, chat: [...s.chat, a.message].slice(-150) };
     case 'chatHistory':
-      return { ...s, chat: a.messages };
+      return { ...s, chat: [...a.messages, ...s.chat.filter((m) => !a.messages.some((h) => h.id === m.id))] };
     case 'leaderboard':
       return { ...s, leaderboard: a.entries };
     case 'summary':
@@ -111,24 +129,30 @@ export function useMatch(matchId) {
     let cancelled = false;
     let conn = null;
 
+    async function loadSnapshot() {
+      const snap = await api(`/api/matches/${matchId}`);
+      if (!cancelled) dispatch({ type: 'snapshot', snap });
+      return snap.latestSeq;
+    }
+
     async function start() {
-      let since = 0;
-      try {
-        const snap = await api(`/api/matches/${matchId}`);
-        if (cancelled) return;
-        dispatch({ type: 'snapshot', snap });
-        since = snap.latestSeq;
+      let since;
+      let lastSeenAt;
+      // Without a scoreboard there is nothing to apply balls to, so keep trying
+      // until we have a snapshot: fresh, or the last one saved on this device.
+      for (let attempt = 0; since === undefined && !cancelled; attempt++) {
         try {
-          localStorage.setItem(SNAPSHOT_KEY(matchId), JSON.stringify({ ...snap, balls: snap.balls.slice(-60) }));
-        } catch {}
-      } catch (err) {
-        const cached = localStorage.getItem(SNAPSHOT_KEY(matchId));
-        if (cached) {
-          const snap = JSON.parse(cached);
-          dispatch({ type: 'snapshot', snap, fromCache: true });
-          since = snap.latestSeq;
-        } else {
-          dispatch({ type: 'error', error: err.message });
+          since = await loadSnapshot();
+        } catch (err) {
+          const saved = readSaved(matchId);
+          if (saved) {
+            dispatch({ type: 'snapshot', snap: saved, fromCache: true });
+            since = saved.latestSeq;
+            lastSeenAt = saved.savedAt;
+          } else {
+            dispatch({ type: 'error', error: err.message });
+            await new Promise((r) => setTimeout(r, Math.min(10000, 1000 * 2 ** attempt)));
+          }
         }
       }
       if (cancelled) return;
@@ -136,6 +160,8 @@ export function useMatch(matchId) {
       conn = new LiveConnection({
         matchId,
         since,
+        lastSeenAt,
+        resync: loadSnapshot,
         onBall: (ball) => dispatch({ type: 'ball', ball }),
         onStatus: (c) => dispatch({ type: 'conn', conn: c }),
         onMessage: (m) => {
@@ -153,7 +179,9 @@ export function useMatch(matchId) {
             case 'hello':
               return dispatch({ type: 'hello', instance: m.instance });
             case 'replay_done':
-              return dispatch({ type: 'replay', count: m.count, from: m.from, to: m.to });
+              // The first connection may also replay a ball or two (bowled while the
+              // page loaded). That isn't a comeback, so only later ones get a toast.
+              return conn.reconnected ? dispatch({ type: 'replay', count: m.count, from: m.from, to: m.to }) : undefined;
             case 'over_result':
               return dispatch({ type: 'overResult', msg: m });
             default:
@@ -181,6 +209,12 @@ export function useMatch(matchId) {
       conn?.close();
     };
   }, [matchId]);
+
+  // Keep the saved scorecard current, ball by ball, so losing signal at any
+  // moment still leaves the latest score on the phone.
+  useEffect(() => {
+    if (store.state && !store.fromCache) save(matchId, store);
+  }, [matchId, store.latestSeq, store.fromCache]);
 
   return { store, dispatch, conn: connRef };
 }

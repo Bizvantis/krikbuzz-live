@@ -38,9 +38,10 @@ export function Scorecard({ state }) {
           </thead>
           <tbody className="num">
             {inn.batters.map((b) => (
-              <tr key={b.name} className={!inn.complete && b.name === inn.striker ? 'on-strike' : ''}>
+              <tr key={b.name}>
                 <td>
                   {b.name}
+                  {!inn.complete && b.name === inn.striker && <span className="strike" title="On strike" aria-label="on strike"> *</span>}
                   <span className="dis">{b.out ? b.howOut : inn.complete ? 'not out' : 'batting'}</span>
                 </td>
                 <td>

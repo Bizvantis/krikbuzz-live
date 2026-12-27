@@ -68,7 +68,7 @@ export function AuthDialog({ open, onClose, onAuthed }) {
             type="password"
             className="input"
             required
-            minLength={mode === 'signup' ? 8 : 1}
+            minLength={mode === 'signup' ? 6 : 1}
             value={form.password}
             onChange={set('password')}
             autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
@@ -76,7 +76,7 @@ export function AuthDialog({ open, onClose, onAuthed }) {
           />
           {mode === 'signup' && (
             <span id="pw-hint" className="faint" style={{ fontSize: 12 }}>
-              At least 8 characters.
+              At least 6 characters.
             </span>
           )}
         </div>

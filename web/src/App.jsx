@@ -3,6 +3,7 @@ import { useMatch } from './lib/useMatch.js';
 import { session } from './lib/api.js';
 import { enableWicketAlerts, localWicketNotification, notificationsSupported } from './lib/push.js';
 import { Scoreboard, Manhattan } from './components/Scoreboard.jsx';
+import { WinWorm } from './components/WinWorm.jsx';
 import { Feed } from './components/Feed.jsx';
 import { Scorecard } from './components/Scorecard.jsx';
 import { Predict } from './components/Predict.jsx';
@@ -213,6 +214,7 @@ export default function App() {
             <div className="grid">
               <div className="left">
                 <Scoreboard state={store.state} lastBall={store.lastBall} flash={flash} lastResult={store.lastResult} />
+                <WinWorm state={store.state} balls={store.balls} />
                 <Manhattan state={store.state} />
               </div>
               <div className="right">

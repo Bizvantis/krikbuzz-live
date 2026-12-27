@@ -31,6 +31,6 @@ export async function localWicketNotification(ball) {
   reg.showNotification(`WICKET! ${ball.wicket.playerOut} is out`, {
     body: `${ball.score.team} ${ball.score.runs}/${ball.score.wickets} (${ball.score.overs} ov)`,
     tag: `wicket-${ball.seq}`,
-    icon: '/icon.svg',
+    icon: '/icon-192.png',
   });
 }

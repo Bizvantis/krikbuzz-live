@@ -6,9 +6,18 @@
 //  - If a live ball ever skips a seq, we pause, fetch the gap over REST, then go on.
 //  - A silent socket (no ball for 12 s while balls come every 2.5 s) is
 //    treated as dead: mobile networks often drop without a close event.
+//  - After a long absence (a phone asleep overnight) we take a fresh snapshot
+//    instead of replaying thousands of balls the fan can no longer use.
+const LONG_ABSENCE_MS = 10 * 60 * 1000;
+
 export class LiveConnection {
-  constructor({ matchId, since, onBall, onMessage, onStatus }) {
-    Object.assign(this, { matchId, onBall, onMessage, onStatus });
+  /** @param resync async () => latest seq, after loading a fresh snapshot into the app */
+  constructor({ matchId, since, lastSeenAt, onBall, onMessage, onStatus, resync }) {
+    Object.assign(this, { matchId, onBall, onMessage, onStatus, resync });
+    // Did the fan already have balls before this connection? Either from an earlier
+    // connection, or from the scorecard saved on the device while offline.
+    this.hadBalls = lastSeenAt !== undefined;
+    this.reconnected = false;
     this.lastSeq = since ?? 0;
     this.attempt = 0;
     this.closed = false;
@@ -16,7 +25,7 @@ export class LiveConnection {
     this.filling = false;
     this.ws = null;
     this.dropUntil = 0;
-    this.lastMessageAt = Date.now();
+    this.lastMessageAt = lastSeenAt ?? Date.now();
     this.onOnline = () => this.reconnectNow();
     window.addEventListener('online', this.onOnline);
     this.watchdog = setInterval(() => {
@@ -29,15 +38,30 @@ export class LiveConnection {
     return `${proto}://${location.host}/ws?matchId=${encodeURIComponent(this.matchId)}&since=${this.lastSeq}&channels=all`;
   }
 
-  connect() {
-    if (this.closed) return;
+  async connect() {
+    // The backoff timer and the browser's "online" event can both land here.
+    if (this.closed || this.resyncing || this.ws?.readyState === WebSocket.CONNECTING) return;
     clearTimeout(this.timer);
-    this.onStatus(this.attempt === 0 && !this.everConnected ? 'connecting' : 'reconnecting');
+    this.onStatus(this.attempt === 0 && !this.hadBalls ? 'connecting' : 'reconnecting');
+    if (Date.now() - this.lastMessageAt > LONG_ABSENCE_MS) {
+      this.resyncing = true;
+      try {
+        this.lastSeq = await this.resync();
+        this.lastMessageAt = Date.now();
+      } catch {
+        this.onStatus('offline');
+        return this.scheduleReconnect();
+      } finally {
+        this.resyncing = false;
+      }
+      if (this.closed) return;
+    }
     const ws = new WebSocket(this.url());
     this.ws = ws;
     ws.onopen = () => {
       this.attempt = 0;
-      this.everConnected = true;
+      this.reconnected = this.hadBalls;
+      this.hadBalls = true;
       this.lastMessageAt = Date.now();
       this.onStatus('live');
     };
@@ -95,15 +119,17 @@ export class LiveConnection {
     this.filling = true;
     try {
       const res = await fetch(`/api/matches/${encodeURIComponent(this.matchId)}/balls?since=${this.lastSeq}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { balls } = await res.json();
       for (const b of balls) this.deliver(b);
+      for (const b of this.pending.sort((x, y) => x.seq - y.seq)) this.deliver(b);
     } catch {
-      // Fall through: the pending balls are still delivered in order below.
+      // Never apply balls on top of a hole: the score would be wrong for the rest
+      // of the game. Reconnect with our last good seq and let the server replay.
+      this.ws?.close(4002, 'gap fill failed');
     } finally {
-      const queued = this.pending.sort((a, b) => a.seq - b.seq);
       this.pending = [];
       this.filling = false;
-      for (const b of queued) this.deliver(b);
     }
   }
 
