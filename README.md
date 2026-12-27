@@ -2,16 +2,16 @@
 
 A real-time cricket match centre you can leave open for a whole match. A simulated T10 match runs forever (match id `demo`, one ball every 2.5 s). Every ball reaches every fan in well under a second. A fan who loses network catches up on every missed ball, in order. There are next-over predictions with a live leaderboard, moderated fan chat, and an AI that only answers from the match data.
 
-**Live:** `<add your deployed URL>` · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+**Live:** https://krikbuzz-live-n8v1.onrender.com · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ## Test logins
 
 | Role | Email | Password |
 |---|---|---|
-| Admin (can use `/simulate` and the Control room under **More**) | `admin@krikbuzz.dev` | `<set ADMIN_PASSWORD on the deploy and write it here>` |
-| Fan | `fan@krikbuzz.dev` | `<set DEMO_FAN_PASSWORD on the deploy and write it here>` |
+| Admin (can use `/simulate` and the Control room under **More**) | `admin@krikbuzz.dev` | `Admin-Yvyy5szYvG1o` |
+| Fan | `fan@krikbuzz.dev` | `Fan-xlroUhYyE2IA` |
 
-Or sign up with any email. New accounts are always `fan`.
+These are throwaway demo accounts for reviewers. Or sign up with any email. New accounts are always `fan`.
 
 ## Try these first (2 minutes)
 
@@ -108,13 +108,14 @@ node scripts/loadtest.js --url https://<live-url> --clients 50 --seconds 60 --ch
 
 CI (`.github/workflows/ci.yml`) runs the unit and contract tests against a real Postgres on every push.
 
-Load-test results (local machine, 2.5 s balls):
+Load-test results (2.5 s balls):
 
 | Setup | Clients | Reconnects | Missing / dup / out-of-order | p50 / p99 latency |
 |---|---|---|---|---|
-| 1 instance | 200 | 62 | 0 / 0 / 0 | 25 / 43 ms |
-| 2 instances + Redis + nginx | 200 | 57 | 0 / 0 / 0 | 36 / 141 ms |
-| 2 instances + Redis, leader killed mid-test | 200 | 57 | 0 / 0 / 0 | 20 / 52 ms |
+| **Live link** (Render free plan, Singapore) | 50 | 9 | 0 / 0 / 0 | 196 / 208 ms |
+| 1 instance, local | 200 | 62 | 0 / 0 / 0 | 25 / 43 ms |
+| 2 instances + Redis + nginx, local | 200 | 57 | 0 / 0 / 0 | 36 / 141 ms |
+| 2 instances + Redis, leader killed mid-test, local | 200 | 57 | 0 / 0 / 0 | 20 / 52 ms |
 
 ## Deploy
 
