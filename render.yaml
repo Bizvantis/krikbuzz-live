@@ -1,11 +1,12 @@
 # Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
-# Creates the web service + Postgres (+ optional Key Value for Redis).
-# Secrets marked sync:false are entered in the dashboard, never committed.
+# Creates the web service + Postgres. To run 2 instances, add a Key Value store and REDIS_URL.
+# Values marked sync:false are entered in the dashboard, never committed.
 services:
   - type: web
     name: krikbuzz-live
     runtime: node
-    plan: free # free sleeps after 15 min idle: use 'starter' or an uptime pinger on /api/health
+    region: singapore # closest to India; cannot be changed after creation, and must match the database
+    plan: free # sleeps after 15 idle minutes: point an uptime pinger at /api/health, or use 'starter'
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
@@ -44,10 +45,9 @@ services:
         sync: false
       - key: VAPID_PRIVATE_KEY
         sync: false
-      - key: REDIS_URL
-        sync: false
 
 databases:
   - name: krikbuzz-db
+    region: singapore
     plan: free
     databaseName: krikbuzz
