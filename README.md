@@ -138,3 +138,16 @@ scripts/     loadtest.js
 ## AI provider
 
 The app uses Groq: `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for Ask, moderation and summaries. Providers limit each model separately, so commentary can never use up the quota that Ask needs. It can be swapped through env for any OpenAI-compatible provider.
+
+## AI usage log
+
+This project was built with an AI coding tool, Claude Code, working from my prompts and decisions. The right-hand column is how each part was verified.
+
+| Area | What the AI tool did | How it was checked |
+|---|---|---|
+| Architecture | Proposed the event-log design, the replay handshake and leader election | Trade-offs written up in ARCHITECTURE.md; failover tested by killing the leader mid-match |
+| Scoring engine and simulator | Wrote `applyBall`, the ball model and the win probability | Unit tests for the cricket rules, full random games, a calibration test over 300 games |
+| Realtime hub and client | Wrote the replay, buffering, backoff and gap fill | Load tests with 50 and 200 clients that randomly disconnect: no ball missing or out of order |
+| AI features | Wrote the fact sheet, number guard, moderation filter and batched commentary | Tests against a fake LLM that invents numbers, and a corpus of allowed and abusive messages |
+| Frontend | Wrote the components, styles and accessibility | Used in a browser at phone and desktop sizes, and offline |
+| Audit before submitting | Attacked the running app and fixed what broke | Regression tests: a malformed upgrade that crashed the server, "better" blocked as spam, team totals credited to a player, retired LLM models |
