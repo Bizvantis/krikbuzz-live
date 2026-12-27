@@ -168,7 +168,10 @@ export class Simulator {
 
   async summarise(ball, state, inn) {
     const facts = inningsFacts(state, inn);
-    const s = await summariseInnings(facts, { result: ball.result ?? null });
+    const s = await summariseInnings(facts, {
+      result: ball.result ?? null,
+      squads: Object.fromEntries(state.teams.map((t) => [t.name, t.players.map((p) => p.name)])),
+    });
     await query(
       `INSERT INTO innings_summaries (match_id, game, innings, summary, highlights, source) VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT DO NOTHING`,

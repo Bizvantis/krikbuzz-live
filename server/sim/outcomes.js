@@ -1,9 +1,9 @@
 // Decides what happens on the next delivery. Pure apart from the injected rng,
 // so it is easy to unit test with a seeded generator.
 import { currentInnings } from '../../shared/engine.js';
+import { outcomeWeights, pick } from '../../shared/ballModel.js';
 
-// Base weights per 1000 deliveries, loosely based on T20 averages.
-const BASE = { 0: 330, 1: 340, 2: 75, 3: 8, 4: 110, 6: 50, W: 45, wd: 32, nb: 7, lb: 15, b: 4 };
+export { seededRng } from '../../shared/ballModel.js';
 
 const DISMISSALS = [
   ['caught', 55],
@@ -15,55 +15,13 @@ const DISMISSALS = [
 
 export const FORCEABLE = ['0', '1', '2', '3', '4', '6', 'W', 'wd', 'nb', 'lb', 'b'];
 
-function pick(entries, rng) {
-  const total = entries.reduce((s, [, w]) => s + w, 0);
-  let r = rng() * total;
-  for (const [key, w] of entries) {
-    r -= w;
-    if (r < 0) return key;
-  }
-  return entries[entries.length - 1][0];
-}
-
-/** Mulberry32: small seeded PRNG for deterministic tests. */
-export function seededRng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function weightsFor(state, inn, batter) {
-  const w = { ...BASE };
-  const progress = inn.legalBalls / (state.maxOvers * 6);
-  if (progress < 0.3) {
-    w[4] *= 1.3; // powerplay: field is up
-  } else if (progress > 0.75) {
-    w[6] *= 1.8; // death overs: swing hard
-    w[4] *= 1.3;
-    w.W *= 1.4;
-    w[0] *= 0.85;
-  }
-  // Skill: weaker batters get out more and clear the rope less.
-  const skill = batter?.bat ?? 0.5;
-  w.W *= 1.6 - skill;
-  w[6] *= 0.5 + skill;
-  w[4] *= 0.6 + skill * 0.6;
-  // Chasing a steep target raises aggression.
-  if (inn.number === 2 && state.target) {
-    const ballsLeft = state.maxOvers * 6 - inn.legalBalls;
-    const rrr = ballsLeft > 0 ? ((state.target - inn.runs) * 6) / ballsLeft : 0;
-    if (rrr > 10) {
-      w[6] *= 1.5;
-      w[4] *= 1.2;
-      w.W *= 1.3;
-    }
-  }
-  return w;
+  const ballsLeft = state.maxOvers * 6 - inn.legalBalls;
+  return outcomeWeights({
+    progress: inn.legalBalls / (state.maxOvers * 6),
+    skill: batter?.bat ?? 0.5,
+    requiredRate: inn.number === 2 && state.target && ballsLeft > 0 ? ((state.target - inn.runs) * 6) / ballsLeft : null,
+  });
 }
 
 function fielderFrom(team, exclude, rng) {
