@@ -17,7 +17,8 @@ function breaker(model) {
   return breakers.get(model);
 }
 
-export const llmEnabled = () => Boolean(config.llm.apiKey);
+export const llmEnabled = () => Boolean(config.llm.apiKey) || config.llm.keyless;
+const authHeader = () => (config.llm.apiKey ? { authorization: `Bearer ${config.llm.apiKey}` } : {});
 export const paused = (model) => Date.now() < breaker(model).pausedUntil;
 export const pausedModels = () => [...breakers.keys()].filter(paused);
 
@@ -62,7 +63,7 @@ export async function complete({ purpose, model = config.llm.fastModel, system, 
     const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${config.llm.apiKey}` },
+      headers: { 'content-type': 'application/json', ...authHeader() },
       body: JSON.stringify({
         model,
         temperature: 0,
@@ -74,7 +75,8 @@ export async function complete({ purpose, model = config.llm.fastModel, system, 
         ],
       }),
     });
-    if (res.status === 429) {
+    // The keyless API reports its limit as a 402 that also carries retry-after.
+    if (res.status === 429 || (res.status === 402 && res.headers.has('retry-after'))) {
       // Not a fault: the provider said when to come back, so do exactly that.
       aiStats.rateLimited += 1;
       const wait = retryAfterMs(res);
@@ -106,15 +108,30 @@ export async function complete({ purpose, model = config.llm.fastModel, system, 
 }
 
 /**
+ * For work nobody is waiting on: if the model is resting, try again the moment
+ * its rest ends, for at most `maxWaitMs`, before giving up.
+ */
+export async function completeWhenFree(options, maxWaitMs = 90_000) {
+  const model = options.model ?? config.llm.fastModel;
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    const text = await complete(options);
+    const { pausedUntil } = breaker(model);
+    if (text || !llmEnabled() || !paused(model) || pausedUntil > deadline) return text;
+    await new Promise((resolve) => setTimeout(resolve, pausedUntil - Date.now() + 5));
+  }
+}
+
+/**
  * Boot check: does the provider still serve the models we are configured for?
  * Providers retire models, and with fallbacks everywhere that failure is
  * silent. This makes it loud, in the log and in /api/stats.
  */
 export async function checkModels() {
-  if (!llmEnabled()) return;
+  if (!llmEnabled() || config.llm.keyless) return; // the keyless API has one model and its own list format
   try {
     const res = await fetch(`${config.llm.baseUrl}/models`, {
-      headers: { authorization: `Bearer ${config.llm.apiKey}` },
+      headers: authHeader(),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

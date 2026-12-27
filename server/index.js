@@ -12,6 +12,8 @@ import { createPredictionService } from './services/predictions.js';
 import { createChatService } from './services/chat.js';
 import { createRateLimiter } from './services/rateLimiter.js';
 import { seedUsers } from './services/auth.js';
+import { initPush } from './services/push.js';
+import { startKeepAwake } from './keepAwake.js';
 import { createCommentator, commentaryStats } from './ai/commentary.js';
 import { aiStats, checkModels, latencyP50, llmEnabled, pausedModels } from './ai/llm.js';
 import { askStats } from './ai/ask.js';
@@ -31,6 +33,7 @@ async function main() {
     [MATCH_ID, 'Krikbuzz Live demo match', config.sim.maxOvers],
   );
   await seedUsers();
+  await initPush();
 
   const bus = createBus({ redisUrl: config.redisUrl, instanceId: config.instanceId });
   const projection = new MatchProjection({ matchId: MATCH_ID, maxOvers: config.sim.maxOvers, ringSize: config.ws.ringSize });
@@ -132,6 +135,7 @@ async function main() {
     getSimulator: () => simulator,
     aiStatus: () => ({
       enabled: llmEnabled(),
+      keyless: config.llm.keyless,
       pausedModels: pausedModels(),
       missingModels: aiStats.missingModels,
       calls: aiStats.calls,
@@ -148,6 +152,7 @@ async function main() {
   server.listen(config.port, () => log.info('krikbuzz live listening', { port: config.port, instance: config.instanceId, bus: bus.kind }));
 
   checkModels();
+  startKeepAwake();
 
   let shuttingDown = false;
   const shutdown = async (signal) => {

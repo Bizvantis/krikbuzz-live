@@ -87,7 +87,7 @@ npm run dev                   # http://localhost:8080
 
 For frontend hot reload, run `npm run dev:web` (http://localhost:5173, proxies `/api` and `/ws`).
 
-**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Add a [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`). On boot the log says whether the configured models are available. A free plan's daily request limit runs out after a while: the app then falls back by itself, and a paid plan keeps AI commentary on all day (set `AI_COMMENTARY_GAP_MS=0` there).
+**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Set `LLM_KEYLESS=true` to get AI commentary, summaries and some Ask answers from a public API without a key (see [AI provider](#ai-provider)). Or add a [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`). On boot the log says whether the configured models are available. A free plan's daily request limit runs out after a while: the app then falls back by itself, and a paid plan keeps AI commentary on all day (set `AI_COMMENTARY_GAP_MS=0` there).
 
 **Two instances + Redis (G1):**
 
@@ -119,7 +119,7 @@ Load-test results (2.5 s balls):
 
 ## Deploy
 
-Render ([render.yaml](render.yaml)): New → Blueprint → this repo. It creates the web service and Postgres and generates `JWT_SECRET`. Enter `ADMIN_*`, `DEMO_FAN_*` and `LLM_API_KEY` in the dashboard. The free plan sleeps after 15 idle minutes, which would pause the "always live" match, so use the Starter plan or point an uptime pinger at `/api/health` every 5 minutes. Any host that runs Node or Docker works (Railway, Fly.io, a VM), as long as Postgres is a direct connection (not a transaction pooler), because leader election uses a session advisory lock.
+Render ([render.yaml](render.yaml)): New → Blueprint → this repo. There is nothing to fill in: it creates the web service and Postgres, generates `JWT_SECRET`, sets the public demo accounts above, and makes its own push keys on first boot. `LLM_API_KEY` is optional and can be added in the dashboard later. The free plan sleeps after 15 idle minutes, which would pause the "always live" match, so `KEEP_AWAKE` makes the server request its own health check every 5 minutes. Any host that runs Node or Docker works (Railway, Fly.io, a VM), as long as Postgres is a direct connection (not a transaction pooler), because leader election uses a session advisory lock.
 
 ## Project layout
 
@@ -138,7 +138,17 @@ scripts/     loadtest.js
 
 ## AI provider
 
-The app uses Groq: `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for Ask, moderation and summaries. Providers limit each model separately, so commentary can never use up the quota that Ask needs. It can be swapped through env for any OpenAI-compatible provider.
+The client speaks the OpenAI chat format, so the provider is only configuration:
+
+| | Without a key (**the live link today**) | With `LLM_API_KEY` (Groq by default) |
+|---|---|---|
+| Provider | [Pollinations](https://pollinations.ai) public API, one answer per 45 s | `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for the rest, each with its own quota |
+| Commentary | AI, in one batch about once a minute. The template line shows until then | AI, a batch every 10 s |
+| Innings summary | AI, waits for a free slot | AI |
+| Ask the match | AI when a slot is free, otherwise rules over the same facts | AI, with rules as the fallback |
+| Chat moderation | Local filter only: this API is too slow to hold a message for | Local filter, then AI |
+
+The number guard applies to every AI answer in both modes. Without a key, questions put to Ask go to Pollinations; chat messages and account details never do.
 
 ## AI usage log
 

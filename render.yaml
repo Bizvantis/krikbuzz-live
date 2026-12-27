@@ -1,12 +1,13 @@
 # Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
 # Creates the web service + Postgres. To run 2 instances, add a Key Value store and REDIS_URL.
-# Values marked sync:false are entered in the dashboard, never committed.
+# Deploys with nothing to fill in: JWT_SECRET is generated, push keys are made on
+# first boot, and AI runs without a key until LLM_API_KEY is set in the dashboard.
 services:
   - type: web
     name: krikbuzz-live
     runtime: node
     region: singapore # closest to India; cannot be changed after creation, and must match the database
-    plan: free # sleeps after 15 idle minutes: point an uptime pinger at /api/health, or use 'starter'
+    plan: free # sleeps after 15 idle minutes; KEEP_AWAKE below prevents that
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
@@ -29,21 +30,23 @@ services:
         value: '10'
       - key: BALL_RETENTION_HOURS # drops finished games older than this; 0 = keep everything
         value: '48'
+      - key: KEEP_AWAKE
+        value: 'true'
+      # Public demo accounts for reviewers, the same as in README.md. Not secrets:
+      # for a real event, delete these four and set your own in the dashboard.
       - key: ADMIN_EMAIL
-        sync: false
+        value: admin@krikbuzz.dev
       - key: ADMIN_PASSWORD
-        sync: false
+        value: Admin-Yvyy5szYvG1o
       - key: DEMO_FAN_EMAIL
-        sync: false
+        value: fan@krikbuzz.dev
       - key: DEMO_FAN_PASSWORD
-        sync: false
+        value: Fan-xlroUhYyE2IA
+      - key: LLM_KEYLESS # used only while LLM_API_KEY is empty
+        value: 'true'
       - key: LLM_BASE_URL
         value: https://api.groq.com/openai/v1
       - key: LLM_API_KEY
-        sync: false
-      - key: VAPID_PUBLIC_KEY
-        sync: false
-      - key: VAPID_PRIVATE_KEY
         sync: false
 
 databases:

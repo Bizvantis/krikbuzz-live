@@ -3,7 +3,7 @@
 // phrases them. Output passes the same number guard as everything else, and a
 // fully deterministic summary is used if the model fails or invents a number.
 import { config } from '../config.js';
-import { complete, parseJson } from './llm.js';
+import { completeWhenFree, parseJson } from './llm.js';
 import { allowedNumbers, misattributedNumbers, ungroundedNumbers } from './guard.js';
 
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -37,14 +37,14 @@ Reply with JSON only: {"summary": "2 sentences", "highlights": ["exactly 3 short
 export async function summariseInnings(facts, { result = null, squads = {} } = {}) {
   const candidates = highlightCandidates(facts);
   const context = { innings: facts, highlightCandidates: candidates, ...(result ? { result } : {}) };
-  const text = await complete({
+  const text = await completeWhenFree({
     purpose: 'summary',
     model: config.llm.smartModel,
     system: SYSTEM,
     user: JSON.stringify(context),
     maxTokens: 300,
     json: true,
-    timeoutMs: 8000,
+    timeoutMs: 15_000,
   });
   const parsed = parseJson(text);
   const allowed = allowedNumbers(context);

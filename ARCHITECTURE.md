@@ -123,6 +123,8 @@ A unit test plays 30 full random games and checks the invariants on every ball: 
 
 All calls go through one client with a **circuit breaker per model**: 5 failures in a row means 30 s of no calls, and a 429 means no calls until the provider's `retry-after`. Features on that model drop to their fallback straight away. Commentary has a model to itself, so when it runs out of quota, Ask and moderation don't.
 
+**Running without a key.** With `LLM_KEYLESS=true` and no key, the same client uses a public API that answers once per 45 s. Three choices make that enough: commentary sends one batch a minute that can hold every ball bowled since the last one, summaries wait for the next free slot because nobody is blocked on them, and chat moderation stays on the local filter because a 5 s wait per message is worse than a slightly weaker check. Ask uses AI if a slot is free and rules if not.
+
 **Fallbacks can hide a broken setup.** While preparing the release I found that the provider had retired both configured models; every feature would have kept "working" on its fallback. So the server now checks on boot that its models exist, and reports a missing one in the log and in `/api/stats`.
 
 **"How do you stop the AI from inventing stats?"**

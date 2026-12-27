@@ -14,8 +14,6 @@ import { log } from '../log.js';
 
 export const commentaryStats = { requested: 0, generated: 0, requests: 0, dropped: 0, rejected: 0, skippedNoViewers: 0 };
 
-const MAX_WAITING = 12;
-
 /** The only data the model sees: the delivery itself. */
 export function ballFacts(ball) {
   let outcome;
@@ -50,15 +48,21 @@ Reply with JSON only: {"lines": [{"id": <the delivery's id>, "text": "..."}]}`;
 const names = (facts) => [facts.bowler, facts.batter, facts.playerOut, facts.fielder].filter(Boolean);
 const surname = (name) => name.split(' ').at(-1);
 
+// Claims one delivery can't support. Models reach for these out of habit.
+const NOT_IN_A_BALL =
+  /\b(?:india|pakistan|australia|england|new zealand|south africa|sri lanka|bangladesh|afghanistan|west indies|ipl|world cup|maiden|hat-?trick|half-?century|century|fifty|hundred|debut)\b/i;
+
 /**
  * A line is used only if every number in it is in its own ball's data, and it
- * names nobody from the other balls in the batch (`others`).
+ * names nobody from the other balls in the batch (`others`), and it claims no
+ * milestone or national team that a single delivery says nothing about.
  */
 export function validateLine(text, facts, others = []) {
   if (typeof text !== 'string') return null;
   const line = text.split('\n')[0].replace(/^["'\s]+|["'\s]+$/g, '').trim();
   if (line.length < 8 || line.length > 180) return null;
   if (ungroundedNumbers(line, facts).length) return null;
+  if (NOT_IN_A_BALL.test(line)) return null;
   const mine = names(facts).map(surname);
   const strangers = others.flatMap(names).map(surname).filter((n) => !mine.includes(n));
   if (strangers.some((n) => new RegExp(`\\b${n}\\b`, 'i').test(line))) return null;
@@ -81,7 +85,7 @@ export function createCommentator({ onCommentary, viewerCount, gapMs = config.ll
       user: `DATA: ${JSON.stringify(facts.map((f, i) => ({ id: i + 1, ...f })))}`,
       maxTokens: 40 + balls.length * 60,
       json: true,
-      timeoutMs: 8000,
+      timeoutMs: config.llm.commentaryTimeoutMs,
     });
     const lines = parseJson(reply)?.lines;
     if (!Array.isArray(lines)) return;
@@ -122,7 +126,7 @@ export function createCommentator({ onCommentary, viewerCount, gapMs = config.ll
       }
       commentaryStats.requested += 1;
       waiting.push(ball);
-      while (waiting.length > MAX_WAITING) {
+      while (waiting.length > config.llm.commentaryMaxWaiting) {
         waiting.shift();
         commentaryStats.dropped += 1;
       }

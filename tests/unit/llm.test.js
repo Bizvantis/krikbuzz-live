@@ -117,6 +117,13 @@ describe('commentary batches', () => {
     assert.ok(lines.has(4));
   });
 
+  it('rejects teams and milestones that one delivery cannot show', () => {
+    const facts = commentary.ballFacts(ball(1));
+    assert.equal(commentary.validateLine('FOUR for Rao, India are cruising!', facts), null);
+    assert.equal(commentary.validateLine('Thakur nearly had a maiden there!', facts), null);
+    assert.ok(commentary.validateLine('FOUR! Rao finds the rope, what a hit!', facts));
+  });
+
   it('spends nothing when nobody is watching', async () => {
     const c = commentary.createCommentator({ viewerCount: () => 0, gapMs: 0, onCommentary: async () => {} });
     c.enqueue(ball(1));

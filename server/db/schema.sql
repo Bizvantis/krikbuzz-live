@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS innings_summaries (
   PRIMARY KEY (match_id, game, innings)
 );
 
+-- Values the server creates for itself once and every instance shares (e.g. push keys).
+CREATE TABLE IF NOT EXISTS app_settings (
+  key   TEXT PRIMARY KEY,
+  value JSONB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS push_subscriptions (
   endpoint     TEXT PRIMARY KEY,
   user_id      BIGINT REFERENCES users(id) ON DELETE CASCADE,
