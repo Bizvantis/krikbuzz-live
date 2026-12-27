@@ -112,7 +112,7 @@ Load-test results (2.5 s balls):
 
 | Setup | Clients | Reconnects | Missing / dup / out-of-order | p50 / p99 latency |
 |---|---|---|---|---|
-| **Live link** (Render free plan, Singapore) | 50 | 9 | 0 / 0 / 0 | 196 / 208 ms |
+| **Live link** (Render free plan, Singapore) | 50 | 9 | 0 / 0 / 0 | 216 / 251 ms |
 | 1 instance, local | 200 | 62 | 0 / 0 / 0 | 25 / 43 ms |
 | 2 instances + Redis + nginx, local | 200 | 57 | 0 / 0 / 0 | 36 / 141 ms |
 | 2 instances + Redis, leader killed mid-test, local | 200 | 57 | 0 / 0 / 0 | 20 / 52 ms |
@@ -155,6 +155,6 @@ This project was built with an AI coding tool, Claude Code, working from my prom
 | Architecture | Proposed the event-log design, the replay handshake and leader election | Trade-offs written up in ARCHITECTURE.md; failover tested by killing the leader mid-match |
 | Scoring engine and simulator | Wrote `applyBall`, the ball model and the win probability | Unit tests for the cricket rules, full random games, a calibration test over 300 games |
 | Realtime hub and client | Wrote the replay, buffering, backoff and gap fill | Load tests with 50 and 200 clients that randomly disconnect: no ball missing or out of order |
-| AI features | Wrote the fact sheet, number guard, moderation filter and batched commentary | Tests against a fake LLM that invents numbers, and a corpus of allowed and abusive messages |
+| AI features | Wrote the fact sheet, number guard, moderation filter, batched commentary and the signed AI Worker | Tests against a fake LLM that invents numbers, a corpus of allowed and abusive messages, forged and stale signatures, and real answers on the live link |
 | Frontend | Wrote the components, styles and accessibility | Used in a browser at phone and desktop sizes, and offline |
 | Audit before submitting | Attacked the running app and fixed what broke | Regression tests: a malformed upgrade that crashed the server, "better" blocked as spam, team totals credited to a player, retired LLM models |
