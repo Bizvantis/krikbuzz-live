@@ -1,7 +1,7 @@
 # Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
 # Creates the web service + Postgres. To run 2 instances, add a Key Value store and REDIS_URL.
 # Deploys with nothing to fill in: JWT_SECRET is generated, push keys are made on
-# first boot, and AI runs without a key until LLM_API_KEY is set in the dashboard.
+# first boot, and AI requests are signed (see ai-worker/) unless LLM_API_KEY is set.
 services:
   - type: web
     name: krikbuzz-live
@@ -42,10 +42,16 @@ services:
         value: fan@krikbuzz.dev
       - key: DEMO_FAN_PASSWORD
         value: Fan-xlroUhYyE2IA
-      - key: LLM_KEYLESS # used only while LLM_API_KEY is empty
+      - key: LLM_SIGNED # our own AI Worker: requests are signed, no key needed
         value: 'true'
-      - key: LLM_BASE_URL
-        value: https://api.groq.com/openai/v1
+      - key: LLM_BASE_URL # the address of ai-worker/ after `npx wrangler deploy`
+        value: https://krikbuzz-ai.example.workers.dev
+      - key: LLM_FAST_MODEL
+        value: '@cf/meta/llama-3.1-8b-instruct-fp8-fast'
+      - key: LLM_SMART_MODEL
+        value: '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+      - key: AI_COMMENTARY_GAP_MS # stretches the free daily allowance
+        value: '15000'
       - key: LLM_API_KEY
         sync: false
 

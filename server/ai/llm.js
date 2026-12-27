@@ -5,6 +5,7 @@
 // deterministic fallbacks at once, and the other model carries on.
 import { config } from '../config.js';
 import { log } from '../log.js';
+import { signatureHeaders } from './signer.js';
 
 export const aiStats = { calls: 0, failures: 0, timeouts: 0, rateLimited: 0, latencies: [], byPurpose: {}, missingModels: [] };
 
@@ -17,8 +18,8 @@ function breaker(model) {
   return breakers.get(model);
 }
 
-export const llmEnabled = () => Boolean(config.llm.apiKey) || config.llm.keyless;
-const authHeader = () => (config.llm.apiKey ? { authorization: `Bearer ${config.llm.apiKey}` } : {});
+export const llmEnabled = () => Boolean(config.llm.apiKey) || config.llm.signed;
+const authHeaders = (body) => (config.llm.signed ? signatureHeaders(body) : { authorization: `Bearer ${config.llm.apiKey}` });
 export const paused = (model) => Date.now() < breaker(model).pausedUntil;
 export const pausedModels = () => [...breakers.keys()].filter(paused);
 
@@ -59,24 +60,24 @@ export async function complete({ purpose, model = config.llm.fastModel, system, 
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const body = JSON.stringify({
+    model,
+    temperature: 0,
+    ...reasoningOptions(model, maxTokens),
+    ...(json ? { response_format: { type: 'json_object' } } : {}),
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+  });
   try {
     const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'content-type': 'application/json', ...authHeader() },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        ...reasoningOptions(model, maxTokens),
-        ...(json ? { response_format: { type: 'json_object' } } : {}),
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-      }),
+      headers: { 'content-type': 'application/json', ...authHeaders(body) },
+      body,
     });
-    // The keyless API reports its limit as a 402 that also carries retry-after.
-    if (res.status === 429 || (res.status === 402 && res.headers.has('retry-after'))) {
+    if (res.status === 429) {
       // Not a fault: the provider said when to come back, so do exactly that.
       aiStats.rateLimited += 1;
       const wait = retryAfterMs(res);
@@ -128,10 +129,10 @@ export async function completeWhenFree(options, maxWaitMs = 90_000) {
  * silent. This makes it loud, in the log and in /api/stats.
  */
 export async function checkModels() {
-  if (!llmEnabled() || config.llm.keyless) return; // the keyless API has one model and its own list format
+  if (!config.llm.apiKey) return; // our own Worker has a fixed model list
   try {
     const res = await fetch(`${config.llm.baseUrl}/models`, {
-      headers: authHeader(),
+      headers: { authorization: `Bearer ${config.llm.apiKey}` },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

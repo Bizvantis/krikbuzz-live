@@ -13,6 +13,7 @@ import { createChatService } from './services/chat.js';
 import { createRateLimiter } from './services/rateLimiter.js';
 import { seedUsers } from './services/auth.js';
 import { initPush } from './services/push.js';
+import { initSigner } from './ai/signer.js';
 import { startKeepAwake } from './keepAwake.js';
 import { createCommentator, commentaryStats } from './ai/commentary.js';
 import { aiStats, checkModels, latencyP50, llmEnabled, pausedModels } from './ai/llm.js';
@@ -34,6 +35,7 @@ async function main() {
   );
   await seedUsers();
   await initPush();
+  await initSigner();
 
   const bus = createBus({ redisUrl: config.redisUrl, instanceId: config.instanceId });
   const projection = new MatchProjection({ matchId: MATCH_ID, maxOvers: config.sim.maxOvers, ringSize: config.ws.ringSize });
@@ -135,7 +137,6 @@ async function main() {
     getSimulator: () => simulator,
     aiStatus: () => ({
       enabled: llmEnabled(),
-      keyless: config.llm.keyless,
       pausedModels: pausedModels(),
       missingModels: aiStats.missingModels,
       calls: aiStats.calls,

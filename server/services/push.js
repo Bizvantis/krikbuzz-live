@@ -5,17 +5,13 @@
 import webpush from 'web-push';
 import { config } from '../config.js';
 import { query } from '../db/index.js';
+import { getOrCreateSetting } from '../db/settings.js';
 import { log } from '../log.js';
 
 export const pushEnabled = () => Boolean(config.push.publicKey && config.push.privateKey);
 
 export async function initPush() {
-  if (!pushEnabled()) {
-    // If two instances boot together, one insert wins and both read that one back.
-    await query(`INSERT INTO app_settings (key, value) VALUES ('vapid', $1) ON CONFLICT (key) DO NOTHING`, [webpush.generateVAPIDKeys()]);
-    const { rows } = await query(`SELECT value FROM app_settings WHERE key = 'vapid'`);
-    Object.assign(config.push, { publicKey: rows[0].value.publicKey, privateKey: rows[0].value.privateKey });
-  }
+  if (!pushEnabled()) Object.assign(config.push, await getOrCreateSetting('vapid', webpush.generateVAPIDKeys));
   webpush.setVapidDetails(config.push.subject, config.push.publicKey, config.push.privateKey);
 }
 

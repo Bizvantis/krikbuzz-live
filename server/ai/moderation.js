@@ -88,9 +88,6 @@ export async function moderate(text) {
   const key = normalise(text);
   if (cache.has(key)) return cache.get(key);
 
-  // The keyless API takes 5 s and answers once per 45 s: too slow to hold a message for.
-  if (config.llm.keyless) return { allowed: true, category: 'ok', source: 'filter' };
-
   const reply = await complete({
     purpose: 'moderation',
     model: config.llm.smartModel, // not the commentary model: its quota must stay free for this

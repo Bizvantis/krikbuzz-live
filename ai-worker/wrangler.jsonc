@@ -1,0 +1,8 @@
+{
+  // Cloudflare Worker that runs the AI models. Deploy: cd ai-worker && npx wrangler deploy
+  "name": "krikbuzz-ai",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI" },
+  "vars": { "SERVER_URL": "https://krikbuzz-live-n8v1.onrender.com" }
+}

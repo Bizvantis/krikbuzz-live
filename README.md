@@ -87,7 +87,7 @@ npm run dev                   # http://localhost:8080
 
 For frontend hot reload, run `npm run dev:web` (http://localhost:5173, proxies `/api` and `/ws`).
 
-**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Set `LLM_KEYLESS=true` to get AI commentary, summaries and some Ask answers from a public API without a key (see [AI provider](#ai-provider)). Or add a [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`). On boot the log says whether the configured models are available. A free plan's daily request limit runs out after a while: the app then falls back by itself, and a paid plan keeps AI commentary on all day (set `AI_COMMENTARY_GAP_MS=0` there).
+**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Add a [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`). On boot the log says whether the configured models are available. A free plan's daily request limit runs out after a while: the app then falls back by itself, and a paid plan keeps AI commentary on all day (set `AI_COMMENTARY_GAP_MS=0` there).
 
 **Two instances + Redis (G1):**
 
@@ -133,6 +133,7 @@ server/      index.js (boot), app.js (HTTP API), config.js, http.js
   db/        schema.sql, index.js
 web/         React + Vite PWA (src/lib/live.js is the reconnecting client)
 tests/       unit/ (node:test), contract/ (runs against any URL)
+ai-worker/   the Cloudflare Worker that runs the AI models for the live link
 scripts/     loadtest.js
 ```
 
@@ -140,15 +141,10 @@ scripts/     loadtest.js
 
 The client speaks the OpenAI chat format, so the provider is only configuration:
 
-| | Without a key (**the live link today**) | With `LLM_API_KEY` (Groq by default) |
-|---|---|---|
-| Provider | [Pollinations](https://pollinations.ai) public API, one answer per 45 s | `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for the rest, each with its own quota |
-| Commentary | AI, in one batch about once a minute. The template line shows until then | AI, a batch every 10 s |
-| Innings summary | AI, waits for a free slot | AI |
-| Ask the match | AI when a slot is free, otherwise rules over the same facts | AI, with rules as the fallback |
-| Chat moderation | Local filter only: this API is too slow to hold a message for | Local filter, then AI |
+- **Live link:** Cloudflare Workers AI, through our own small Worker ([ai-worker/](ai-worker/worker.js)). Llama 3.1 8B writes commentary; Llama 3.3 70B does Ask, moderation and summaries. There is no API key: the server signs every request with a private key only it has, and the Worker checks the signature. The free allowance is per day; when it runs out, every feature drops to its fallback by itself.
+- **Your own copy:** set `LLM_API_KEY` and it uses Groq (`openai/gpt-oss-20b` and `openai/gpt-oss-120b`), or any OpenAI-compatible API through `LLM_BASE_URL`.
 
-The number guard applies to every AI answer in both modes. Without a key, questions put to Ask go to Pollinations; chat messages and account details never do.
+`/api/stats` shows what the AI is doing right now: calls, failures, rejected answers and resting models.
 
 ## AI usage log
 

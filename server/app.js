@@ -12,6 +12,7 @@ import { HttpError, errorHandler, parse } from './http.js';
 import { authOptional, login, requireAuth, requireRole, signup } from './services/auth.js';
 import { askMatch } from './ai/ask.js';
 import { matchFacts } from './ai/facts.js';
+import { publicKey } from './ai/signer.js';
 import { pushEnabled, saveSubscription, removeSubscription } from './services/push.js';
 import { query } from './db/index.js';
 import { FORCEABLE } from './sim/outcomes.js';
@@ -240,6 +241,12 @@ export function createApp({ projections, predictions, chat, bus, hub, presence, 
     // Another instance is the leader: hand the command over the bus.
     await bus.publish({ kind: 'control', matchId: req.params.id, command });
     res.status(202).json({ ok: true, forwarded: true });
+  });
+
+  // Our AI Worker reads this to check that requests really come from this server.
+  app.get('/api/ai/public-key', (_req, res) => {
+    if (!publicKey()) throw new HttpError(404, 'Request signing is off');
+    res.json({ publicKey: publicKey() });
   });
 
   // ---------- push (bonus) ----------

@@ -14,6 +14,8 @@ import { log } from '../log.js';
 
 export const commentaryStats = { requested: 0, generated: 0, requests: 0, dropped: 0, rejected: 0, skippedNoViewers: 0 };
 
+const MAX_WAITING = 12;
+
 /** The only data the model sees: the delivery itself. */
 export function ballFacts(ball) {
   let outcome;
@@ -85,7 +87,7 @@ export function createCommentator({ onCommentary, viewerCount, gapMs = config.ll
       user: `DATA: ${JSON.stringify(facts.map((f, i) => ({ id: i + 1, ...f })))}`,
       maxTokens: 40 + balls.length * 60,
       json: true,
-      timeoutMs: config.llm.commentaryTimeoutMs,
+      timeoutMs: 8000,
     });
     const lines = parseJson(reply)?.lines;
     if (!Array.isArray(lines)) return;
@@ -126,7 +128,7 @@ export function createCommentator({ onCommentary, viewerCount, gapMs = config.ll
       }
       commentaryStats.requested += 1;
       waiting.push(ball);
-      while (waiting.length > config.llm.commentaryMaxWaiting) {
+      while (waiting.length > MAX_WAITING) {
         waiting.shift();
         commentaryStats.dropped += 1;
       }
