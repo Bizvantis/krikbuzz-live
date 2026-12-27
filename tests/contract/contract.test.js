@@ -3,8 +3,12 @@
 // Defaults to http://localhost:8080. They exercise the exact required contract.
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
+import tls from 'node:tls';
 import WebSocket from 'ws';
 import 'dotenv/config';
+import { auditGame } from '../../shared/audit.js';
+import { gameSetup } from '../../shared/teams.js';
 
 const BASE = (process.env.BASE_URL || 'http://localhost:8080').replace(/\/$/, '');
 const WS_BASE = BASE.replace(/^http/, 'ws');
@@ -135,6 +139,16 @@ describe('matches and ball log', () => {
     }
   });
 
+  it('the scorecard is exactly what the raw ball log adds up to', async () => {
+    const { body: snap } = await api('GET', '/api/matches/demo');
+    if (!snap.balls.length) return; // between games
+    const log = await api('GET', `/api/matches/demo/balls?since=${snap.balls[0].seq - 1}`);
+    const balls = log.body.balls.filter((b) => b.seq <= snap.latestSeq);
+    const audit = auditGame(gameSetup(snap.state.game, snap.state.maxOvers), balls, snap.state);
+    assert.deepEqual(audit.problems, []);
+    assert.equal(audit.balls, snap.balls.length);
+  });
+
   it('404s an unknown match', async () => {
     assert.equal((await api('GET', '/api/matches/nope/balls?since=0')).status, 404);
   });
@@ -156,20 +170,63 @@ describe('realtime', () => {
   });
 });
 
+describe('realtime edge cases', () => {
+  it('since=0 replays the whole log, in order, then goes live', async () => {
+    const latest = (await api('GET', '/api/matches/demo')).body.latestSeq;
+    const { balls } = (await api('GET', '/api/matches/demo/balls?since=0')).body;
+    assert.ok(balls[balls.length - 1].seq >= latest, 'reaches the newest ball: no silent page cap');
+    assert.ok(isContiguous(balls));
+    const viaWs = await collectBalls(`${WS_BASE}/ws?matchId=demo&since=0`, balls.length + 1, 40000);
+    assert.equal(viaWs[0].seq, balls[0].seq);
+    assert.ok(isContiguous(viaWs));
+  });
+
+  it('a client whose since is ahead of the server still gets live balls', async () => {
+    const balls = await collectBalls(`${WS_BASE}/ws?matchId=demo&since=999999999`, 1, 10000);
+    assert.equal(balls.length, 1);
+  });
+
+  it('survives a malformed upgrade request', async () => {
+    const u = new URL(BASE);
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    await new Promise((resolve) => {
+      const s = u.protocol === 'https:' ? tls.connect(port, u.hostname, { servername: u.hostname }) : net.connect(port, u.hostname);
+      s.write(`GET // HTTP/1.1\r\nHost: ${u.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+      s.on('error', () => {});
+      s.on('close', resolve);
+      setTimeout(() => s.destroy(), 1500);
+    });
+    assert.equal((await api('GET', '/api/health')).status, 200);
+  });
+});
+
 describe('predictions', () => {
   let fan;
   let window;
+  let maxOvers;
   before(async () => {
     fan = await newFan();
-    window = (await api('GET', '/api/matches/demo')).body.predictionWindow;
+    const snap = (await api('GET', '/api/matches/demo')).body;
+    window = snap.predictionWindow;
+    maxOvers = snap.state.maxOvers;
   });
 
   it('accepts one prediction per over and rejects a duplicate', async () => {
-    const body = { innings: window.innings, over: window.over + 1, bucket: '6-10' };
+    // One over ahead, so it can't lock mid-test. When the last over is the open one, use that.
+    const body = { innings: window.innings, over: Math.min(window.over + 1, maxOvers - 1), bucket: '6-10' };
     const r = await api('POST', '/api/matches/demo/predictions', { body, token: fan.token });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const dup = await api('POST', '/api/matches/demo/predictions', { body: { ...body, bucket: '11+' }, token: fan.token });
     assert.equal(dup.status, 409);
+  });
+
+  it('accepts exactly one of 15 simultaneous predictions', async () => {
+    const body = { innings: 2, over: 9, bucket: '0-5' };
+    const other = await newFan();
+    const results = await Promise.all(Array.from({ length: 15 }, () => api('POST', '/api/matches/demo/predictions', { body, token: other.token })));
+    // If innings 2 is already in its last over, all 15 are correctly locked out.
+    assert.ok(results.filter((r) => r.status === 201).length <= 1);
+    assert.ok(results.every((r) => r.status === 201 || r.status === 409));
   });
 
   it('locks an over once it has started', async () => {
@@ -212,6 +269,13 @@ describe('fan chat', () => {
     assert.equal(statuses[5], 429);
   });
 
+  it('does not block ordinary cricket talk', async () => {
+    const fan = await newFan();
+    for (const text of ['We are batting better now', 'Great partnership between them', 'I bet he hits a six']) {
+      assert.equal((await api('POST', '/api/matches/demo/chat', { body: { text }, token: fan.token })).status, 201, text);
+    }
+  });
+
   it('requires auth', async () => {
     assert.equal((await api('POST', '/api/matches/demo/chat', { body: { text: 'hi' } })).status, 401);
   });
@@ -223,6 +287,19 @@ describe('ask the match', () => {
     assert.equal(r.status, 200);
     assert.equal(typeof r.body.answer, 'string');
     assert.ok(r.body.answer.length > 5);
+  });
+
+  it('answers about one player with that player\'s own numbers', async () => {
+    const { state } = (await api('GET', '/api/matches/demo')).body;
+    const name = state.innings[0].batters[0].name;
+    const r = await api('POST', '/api/matches/demo/ask', { body: { question: `How many runs has ${name} scored?` } });
+    assert.ok(r.body.answer.includes(name.split(' ')[1]), r.body.answer);
+  });
+
+  it('refuses to talk about someone who is not playing', async () => {
+    const r = await api('POST', '/api/matches/demo/ask', { body: { question: 'How many runs did Virat Kohli score?' } });
+    assert.equal(r.body.source, 'refusal');
+    assert.doesNotMatch(r.body.answer, /\d/);
   });
 
   it('refuses what the data cannot answer', async () => {

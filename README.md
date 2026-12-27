@@ -20,7 +20,10 @@ Or sign up with any email. New accounts are always `fan`.
 3. **Predict:** pick a bucket for the next over and watch it lock when the over starts. It's scored when the over ends (+10 exact, +3 neighbouring bucket), and the leaderboard updates live.
 4. **Chat:** send a message, then try `f*ck` or `ch*tiya`: HTTP 422 with a reason. Send 6 quickly: HTTP 429 with a countdown.
 5. **Ask:** "Who is the top scorer?" gives an answer badged **DATA/AI** (checked against the scorecard). "Who will win?" is refused with **NOT IN DATA**. The 🎤 button asks by voice.
-6. **Admin → More → Control room:** force a wicket (and get a push notification if alerts are on), or fast-forward 30 balls to the end of the innings and see the AI innings summary.
+6. **Win probability:** the worm moves with every ball. Tap **"What if the next ball is a… Six"** to see how far it would swing. Your own phone computes both, and every fan sees the same numbers.
+7. **Don't trust the score, check it:** **More → "Verify every ball"**. Your device downloads the raw ball log, scores the whole game again and compares the result with the server's scorecard.
+8. **Go offline:** switch on aeroplane mode and reload. The scorecard still opens, and catches up ball by ball when you return.
+9. **Admin → More → Control room:** force a wicket (and get a push notification if alerts are on), or fast-forward 30 balls to the end of the innings and see the AI innings summary.
 
 ## Feature status
 
@@ -31,7 +34,7 @@ Or sign up with any email. New accounts are always `fan`.
 | M3 | WS fan-out < 1 s; reconnect with `since` replays missed balls in order before live ones | ✅ verified with 200 clients, 0 missing | `server/realtime/hub.js`, `web/src/lib/live.js` |
 | M4 | Predictions locked when the over starts, one per fan per over (DB unique), scored 10/3, live leaderboard | ✅ | `server/services/predictions.js` |
 | M5 | Realtime chat, 5 msgs / 10 s sliding window (429), AI moderation (422) | ✅ | `server/services/chat.js`, `server/ai/moderation.js` |
-| M6a | One AI commentary line per ball, from that ball's data only, never blocking the feed | ✅ (template line instantly, AI line follows) | `server/ai/commentary.js` |
+| M6a | One AI commentary line per ball, from that ball's data only, never blocking the feed | ✅ (template line instantly; AI lines follow in small batches, so a rate-limited plan still covers every ball) | `server/ai/commentary.js` |
 | M6b | Ask the match: grounded, never invents a number, refuses what the data can't answer | ✅ number-guarded | `server/ai/ask.js`, `server/ai/guard.js` |
 | M7 | Mobile-first responsive UI, loading/empty/error states, keyboard + screen reader basics | ✅ | `web/src` |
 | G1 | WS hub across 2 instances with Redis pub/sub | ✅ `docker compose --profile scale` + leader failover tested | `server/realtime/bus.js`, `server/sim/leader.js` |
@@ -40,7 +43,7 @@ Or sign up with any email. New accounts are always `fan`.
 | Bonus | PWA that works offline for the scorecard | ✅ installable, last scorecard served offline | `web/public/sw.js` |
 | Bonus | Voice "Ask the match" | ✅ Web Speech API, en-IN, optional read-aloud | `web/src/components/Ask.jsx` |
 
-Extras: a leader-elected simulator (Postgres advisory lock, automatic failover), a "drop my connection" demo button, a live `/api/stats` "Under the hood" panel, admin controls to force or fast-forward balls, a Manhattan chart, and a scorecard with fall of wickets.
+Extras: a **calibrated win-probability worm** with a **"What if?"** for the next ball, computed on each fan's device (`shared/winprob.js`), a **"Verify every ball"** audit that re-scores the game in the browser (`shared/audit.js`), a leader-elected simulator (Postgres advisory lock, automatic failover), a "drop my connection" demo button, a live `/api/stats` "Under the hood" panel, admin controls to force or fast-forward balls, a Manhattan chart, and a scorecard with fall of wickets.
 
 ## Required contract
 
@@ -50,7 +53,7 @@ Extras: a leader-elected simulator (Postgres advisory lock, automatic failover),
 | POST | `/api/auth/signup` `{email,password,name}` | 201 `{ token, user }` · 409 duplicate · 400 invalid |
 | POST | `/api/auth/login` `{email,password}` | 200 `{ token, user }` · 401 |
 | GET | `/api/matches` | `{ matches: [...] }` |
-| GET | `/api/matches/:id/balls?since=<seq>` | `{ balls: [...] }`, every ball with `seq > since`, in order (pages of up to 5000, `hasMore`) |
+| GET | `/api/matches/:id/balls?since=<seq>` | `{ balls: [...] }`: every ball with `seq > since`, in order, streamed. Optional `&limit=` for pages, with `hasMore` |
 | WS | `/ws?matchId=<id>&since=<seq>` | Each ball is `{"type":"ball","seq":<int>,...}`. Missed balls are replayed first. Add `&channels=all` for chat/commentary/leaderboard events |
 | POST | `/api/matches/:id/predictions` `{innings, over, bucket}` | Bearer. `over` is **0-based** like cricket notation (over `4` = balls 4.1–4.6). `bucket` ∈ `0-5`, `6-10`, `11+`. 201 · 409 locked or duplicate |
 | GET | `/api/matches/:id/leaderboard` | `{ entries: [{rank, name, points, exact, predictions}], me }` |
@@ -84,7 +87,7 @@ npm run dev                   # http://localhost:8080
 
 For frontend hot reload, run `npm run dev:web` (http://localhost:5173, proxies `/api` and `/ws`).
 
-**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Add a free [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`).
+**No LLM key?** Everything still works: commentary uses templates, moderation uses the local filter, and Ask answers from rules. Add a [Groq](https://console.groq.com) key in `LLM_API_KEY` to switch on the AI paths. Any OpenAI-compatible API works (see `.env.example`). On boot the log says whether the configured models are available. A free plan's daily request limit runs out after a while: the app then falls back by itself, and a paid plan keeps AI commentary on all day (set `AI_COMMENTARY_GAP_MS=0` there).
 
 **Two instances + Redis (G1):**
 
@@ -97,19 +100,21 @@ docker stop krikbuzz-live-app1-1               # kill the leader: the other inst
 ## Tests
 
 ```bash
-npm test                                    # 35 unit tests: engine, scoring, guard, moderation, ask rules, rate limiter
-npm run test:contract                       # 18 contract tests against a running server (default http://localhost:8080)
+npm test                                    # 153 unit tests: engine, ball model, win probability, audit, LLM client, guard, ask, moderation corpus, rate limiter
+npm run test:contract                       # 26 contract tests against a running server (default http://localhost:8080)
 BASE_URL=https://<live-url> ADMIN_EMAIL=... ADMIN_PASSWORD=... npm run test:contract   # same tests against the deploy
 node scripts/loadtest.js --url https://<live-url> --clients 50 --seconds 60 --churn 0.2
 ```
+
+CI (`.github/workflows/ci.yml`) runs the unit and contract tests against a real Postgres on every push.
 
 Load-test results (local machine, 2.5 s balls):
 
 | Setup | Clients | Reconnects | Missing / dup / out-of-order | p50 / p99 latency |
 |---|---|---|---|---|
-| 1 instance | 200 | 76 | 0 / 0 / 0 | 29 / 49 ms |
+| 1 instance | 200 | 62 | 0 / 0 / 0 | 25 / 43 ms |
 | 2 instances + Redis + nginx | 200 | 57 | 0 / 0 / 0 | 36 / 141 ms |
-| 2 instances, leader killed mid-test | 100 | 56 | 0 / 0 / 0 | 22 / 54 ms |
+| 2 instances + Redis, leader killed mid-test | 200 | 57 | 0 / 0 / 0 | 20 / 52 ms |
 
 ## Deploy
 
@@ -118,11 +123,11 @@ Render ([render.yaml](render.yaml)): New → Blueprint → this repo. It creates
 ## Project layout
 
 ```
-shared/      engine.js (pure scoring reducer, shared by server + browser), teams.js
+shared/      engine.js (scoring reducer), ballModel.js (outcome odds), winprob.js (win probability, what if), audit.js (re-score and compare), teams.js
 server/      index.js (boot), app.js (HTTP API), config.js, http.js
   realtime/  hub.js (WebSocket + replay), projection.js (state + ring buffer), bus.js (local/Redis), presence.js
   sim/       simulator.js, outcomes.js (ball model), leader.js (advisory-lock election)
-  ai/        llm.js (client + circuit breaker), ask.js, facts.js, guard.js, moderation.js, commentary.js, summary.js, templates.js
+  ai/        llm.js (client + circuit breaker), ask.js, rules.js, entities.js, facts.js, guard.js, moderation.js, lexicon.js, commentary.js, summary.js, templates.js
   services/  auth.js, predictions.js, chat.js, rateLimiter.js, push.js
   db/        schema.sql, index.js
 web/         React + Vite PWA (src/lib/live.js is the reconnecting client)
@@ -130,17 +135,6 @@ tests/       unit/ (node:test), contract/ (runs against any URL)
 scripts/     loadtest.js
 ```
 
-## AI usage log
+## AI provider
 
-I used AI coding tools as a pair programmer, and I have reviewed and can explain every line in this repo.
-
-| Area | Tool | What it did | What I checked or changed |
-|---|---|---|---|
-| Architecture and plan | Claude Code | Proposed the event-log design, the replay handshake and leader election | Chose the trade-offs written up in ARCHITECTURE.md |
-| Scoring engine and simulator | Claude Code | First draft of `applyBall` and the outcome model | Unit tests for every cricket rule; a 30-game invariant test |
-| Realtime hub and client | Claude Code | Replay and buffer handoff, backoff, gap fill | Load-tested at 200 clients with churn and a leader kill |
-| AI guardrails | Claude Code | Fact sheet, number guard, moderation filter | Found and fixed a false positive ("Scunthorpe") and a "six over midwicket" quantity bug through tests |
-| Frontend | Claude Code | Components, styles, a11y | Fixed a crash where newer Chromium returns a Promise from `scrollIntoView` inside an effect |
-| _Add your own entries as you work through the week_ | | | |
-
-Runtime AI (inside the product) uses Groq (`llama-3.1-8b-instant` for commentary and moderation, `llama-3.3-70b-versatile` for Ask and summaries). It can be swapped through env for any OpenAI-compatible provider.
+The app uses Groq: `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for Ask, moderation and summaries. Providers limit each model separately, so commentary can never use up the quota that Ask needs. It can be swapped through env for any OpenAI-compatible provider.

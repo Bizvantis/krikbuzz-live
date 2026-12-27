@@ -1,0 +1,34 @@
+# Every push: unit tests, web build, then the contract tests against a real
+# server with a real Postgres, exactly like a deployment.
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: krikbuzz, POSTGRES_PASSWORD: krikbuzz, POSTGRES_DB: krikbuzz }
+        ports: ['5433:5432']
+        options: --health-cmd "pg_isready -U krikbuzz" --health-interval 3s --health-retries 10
+    env:
+      ADMIN_EMAIL: admin@ci.test
+      ADMIN_PASSWORD: ci-only-password # throwaway: this database lives for one CI run
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Contract tests
+        run: |
+          node server/index.js > server.log 2>&1 &
+          for i in $(seq 30); do curl -sf localhost:8080/api/health && break; sleep 1; done
+          sleep 20 # let a few overs' worth of balls into the log
+          npm run test:contract
+      - if: failure()
+        run: cat server.log

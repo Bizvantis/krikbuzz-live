@@ -55,11 +55,12 @@ flush buffer, skipping seq ≤ lastSent
 mark live
 ```
 
-Registering **before** reading history closes the race. A ball inserted while we read is either in the history, in the buffer, or in both, and dedupe by seq removes the duplicate. When the ring path is used, the replay is synchronous, so nothing can interleave at all.
+Registering **before** reading history closes the race. A ball bowled while we read is either in the history, in the buffer, or in both, and dedupe by seq removes the duplicate. History goes out in pages of 500, waiting for the socket to drain in between, so a long replay to a slow phone is paced instead of being cut off as a slow consumer. After the last page there is no `await` before the socket goes live, so nothing can slip in.
 
-The client adds three more guarantees (`web/src/lib/live.js`):
+The client adds more guarantees (`web/src/lib/live.js`):
 - it drops any `seq ≤ lastSeq` (duplicates);
-- if a live ball skips a seq, it pauses, fetches `GET /balls?since=lastSeq` and continues;
+- if a live ball skips a seq, it pauses, fetches `GET /balls?since=lastSeq` and continues. If that fetch fails it reconnects with its last good seq; it never applies a ball on top of a hole;
+- after more than 10 minutes away it takes a fresh snapshot instead of replaying thousands of balls;
 - a socket silent for 12 s while balls arrive every 2.5 s is treated as dead (mobile networks often drop without a close event).
 
 Reconnects use exponential backoff with jitter, so a network blip across 100k fans doesn't turn into one synchronised spike.
@@ -68,9 +69,9 @@ Reconnects use exponential backoff with jitter, so a network blip across 100k fa
 
 | Scenario | Clients | Reconnects | Missing / dup / out-of-order | Live latency p99 |
 |---|---|---|---|---|
-| 1 instance, 30% churn | 200 | 76 | 0 / 0 / 0 | 49 ms |
+| 1 instance, 30% churn | 200 | 62 | 0 / 0 / 0 | 43 ms |
 | 2 instances + Redis + nginx, 30% churn | 200 | 57 | 0 / 0 / 0 | 141 ms |
-| 2 instances, **leader killed mid-test** | 100 | 56 | 0 / 0 / 0 | 54 ms |
+| 2 instances + Redis, **leader killed mid-test** | 200 | 57 | 0 / 0 / 0 | 52 ms |
 
 ## 4. Data model
 
@@ -99,6 +100,8 @@ One pure reducer, `applyBall(state, ball)`, shared by the simulator, each server
 
 A unit test plays 30 full random games and checks the invariants on every ball: team runs = batters' runs + extras, no bowler bowls consecutive overs, bowling quotas hold, and replaying the log reproduces the same state.
 
+**Anyone can check the score.** Because the browser has the same reducer, "Verify every ball" (`shared/audit.js`) downloads the game's raw balls, checks the seqs have no gap, re-scores every ball against the score line it carried, and compares the final card with the server's. A contract test runs the same audit against the live URL.
+
 ## 6. Predictions (M4)
 
 - **Window:** the next over that has had no delivery yet (`predictionWindow()`, shared with the browser).
@@ -113,21 +116,32 @@ A unit test plays 30 full random games and checks the invariants on every ball: 
 
 | Feature | Model sees | Guardrails | If the LLM fails |
 |---|---|---|---|
-| Commentary (M6a) | One ball's facts only | Max 2 calls in flight, queue of 3 (oldest dropped), 3.5 s timeout, skipped if nobody is watching, line rejected if it contains a number not in the ball data | The template line already sent with the ball stays |
-| Moderation (M5) | The message, as untrusted text | Local filter first (l33t, spacing, masks like `f*ck`, Hinglish), then an LLM classifier with a 2.5 s cap; results cached | Local filter only |
-| Ask (M6b) | A **fact sheet** computed by code (cards, leaders with ties, chase maths) | Out-of-scope refusal list → LLM must return `{answerable, answer}` → **every number in the answer must exist in the fact sheet** or the answer is discarded | Rule-based answers computed by code, else a refusal |
+| Commentary (M6a) | The facts of each ball, nothing else | One request covers every ball since the last one (at most one per 10 s, 12 balls waiting), 8 s timeout, skipped if nobody is watching. A line is rejected if it contains a number not in its own ball's data, or names a player from another ball in the batch | The template line already sent with the ball stays |
+| Moderation (M5) | The message, as untrusted text | Local filter first (l33t, spacing, masks like `f*ck`, Hinglish), then an LLM classifier with a 2.5 s cap; results cached. A test corpus of 92 messages guards both directions: abuse is blocked, and "better" or "rotation" is not | Local filter only |
+| Ask (M6b) | A **fact sheet** computed by code (cards, leaders with ties, chase maths) | Out-of-scope refusal list → LLM must return `{answerable, answer}` → people not in either squad are refused by name → **every number in the answer must exist in the fact sheet AND belong to the player it is quoted for** or the answer is discarded | Rule-based answers computed by code, else a refusal |
 | Innings summary (G2) | Innings facts + highlight candidates computed by code | Same number guard | Deterministic summary + 3 highlights |
 
-All calls go through one client with a circuit breaker: 5 failures in a row means 30 s of no calls, so every feature drops to its fallback straight away.
+All calls go through one client with a **circuit breaker per model**: 5 failures in a row means 30 s of no calls, and a 429 means no calls until the provider's `retry-after`. Features on that model drop to their fallback straight away. Commentary has a model to itself, so when it runs out of quota, Ask and moderation don't.
+
+**Fallbacks can hide a broken setup.** While preparing the release I found that the provider had retired both configured models; every feature would have kept "working" on its fallback. So the server now checks on boot that its models exist, and reports a missing one in the log and in `/api/stats`.
 
 **"How do you stop the AI from inventing stats?"**
 1. It never sees the database.
 2. Maxima and ties are computed in code before the model sees anything.
 3. It is told to refuse anything not in the facts.
-4. Its output is checked mechanically: any number not in the facts kills the answer.
+4. Its output is checked mechanically, twice. A number that isn't in the facts kills the answer. So does a real number on the wrong person: "Rao has 79 runs" is rejected when 79 is the team's total.
 5. It runs at temperature 0.
 
 The response says where an answer came from (`source: ai | rules | refusal`), and the UI shows that badge.
+
+### Win probability is not an LLM
+
+`shared/winprob.js` plays the rest of the game 250 times with the simulator's own ball model (`shared/ballModel.js`) and counts who wins.
+- **It runs in the fan's browser**, so it costs the server nothing at 100 fans or 100,000.
+- **It is seeded with the ball's `seq`**, so every fan sees the same number.
+- **It is calibrated.** A unit test over 300 games checks that when it says X%, that side wins about X% of the time (within 12 points in each quarter).
+- **"What if the next ball is a six?"** runs the same estimate from the position after that ball. Both runs use the same seeds (the same luck), so the difference comes from the ball and not from the dice.
+- "Ask the match" still refuses "who will win?": that is a prediction, not match data.
 
 ## 8. Trade-offs
 
@@ -137,7 +151,9 @@ The response says where an answer came from (`source: ai | rules | refusal`), an
 - **Moderation fails open (with the local filter) when the LLM is down.** Chat stays usable during an outage. Failing closed would block all chat whenever the provider rate-limits us.
 - **JWT with the role inside the token.** Stateless and cheap. A role change applies when the token expires (7 days); a production system would add token versioning.
 - **Only `ball` messages go to raw socket clients.** Chat, commentary and leaderboard are opt-in with `channels=all`. This keeps the contract stream pure and saves bandwidth for clients that only want the score.
-- **The `GET /balls` page size is capped at 5000** (`hasMore` tells you to page). An unbounded `since=0` on a match that has run for days would be tens of MB.
+- **`GET /balls` has no silent cap**, because the contract says "every ball after seq". The reply is streamed page by page, so server memory stays flat. The cost is a large download for `since=0` after days of play, which `BALL_RETENTION_HOURS` bounds by dropping old finished games.
+- **Limits are per IP but generous for signup** (300/min), because thousands of Indian phones can share one carrier NAT address. Login counts only failures (30/min).
+- **Passwords need 6 characters.** Longer is safer; this keeps the barrier low for a fan app and is one line to change.
 
 ## 9. What breaks first at 100,000 fans
 
@@ -147,5 +163,5 @@ In the order I'd expect it to fail:
 2. **Sockets per instance.** Node handles roughly 20–50k idle sockets per process (file descriptors, about 10–30 KB each). Fix: more instances behind the LB. The design already supports N instances: the bus fans out and the ring buffer makes replay local.
 3. **Reconnect storms after a deploy or network blip.** 100k replays at once. The ring buffer keeps them off Postgres, and client jitter spreads them out. Next steps: slow-start on the LB, and a snapshot + tail replay for clients that are very far behind.
 4. **Prediction burst at over boundaries.** Up to 100k INSERTs in the seconds before a lock. Fix: queue writes (Redis stream → batched COPY), and keep the leaderboard as a Redis sorted set (`ZINCRBY`) instead of a SQL `RANK()`.
-5. **LLM cost and rate limits.** Commentary is already one call per ball regardless of viewer count, plus the "skip when nobody is watching" rule. Ask answers are cached per `(seq, question)`, so 10k fans asking "top scorer?" on the same ball cost one call.
+5. **LLM cost and rate limits.** Commentary is already one call per few balls regardless of viewer count, plus the "skip when nobody is watching" rule. Ask answers are cached per `(seq, question)`, so 10k fans asking "top scorer?" on the same ball cost one call.
 6. **The Redis pub/sub single thread** at very high message rates. Fix: shard channels per match, or move to Redis Streams / NATS.
