@@ -42,10 +42,12 @@ export const config = {
   llm: {
     baseUrl: (env.LLM_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
     apiKey: env.LLM_API_KEY || '',
-    fastModel: env.LLM_FAST_MODEL || 'llama-3.1-8b-instant',
-    smartModel: env.LLM_SMART_MODEL || 'llama-3.3-70b-versatile',
+    fastModel: env.LLM_FAST_MODEL || 'openai/gpt-oss-20b',
+    smartModel: env.LLM_SMART_MODEL || 'openai/gpt-oss-120b',
     timeoutMs: num(env.LLM_TIMEOUT_MS, 4000),
+    reasoningEffort: env.LLM_REASONING_EFFORT || '', // empty = 'low' for gpt-oss, unset for the rest
     commentaryEnabled: env.AI_COMMENTARY !== 'false',
+    commentaryGapMs: num(env.AI_COMMENTARY_GAP_MS, 10_000),
   },
 
   push: {

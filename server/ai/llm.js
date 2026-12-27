@@ -1,24 +1,25 @@
 // One small client for any OpenAI-compatible chat API (Groq, OpenRouter,
-// Gemini's OpenAI endpoint, local Ollama...). Every call has a hard timeout and
-// goes through a circuit breaker: after repeated failures we stop calling for
-// a cool-down and every feature drops to its deterministic fallback at once.
+// Gemini's OpenAI endpoint, local Ollama...). Every call has a hard timeout,
+// and every MODEL has its own circuit breaker: when one is rate limited or
+// failing we stop calling it for a while, its features drop to their
+// deterministic fallbacks at once, and the other model carries on.
 import { config } from '../config.js';
 import { log } from '../log.js';
 
-export const aiStats = {
-  calls: 0,
-  failures: 0,
-  timeouts: 0,
-  rateLimited: 0,
-  circuitOpenUntil: 0,
-  latencies: [],
-  byPurpose: {},
-};
+export const aiStats = { calls: 0, failures: 0, timeouts: 0, rateLimited: 0, latencies: [], byPurpose: {}, missingModels: [] };
 
-let consecutiveFailures = 0;
+const MAX_FAILURES = 5;
+const PAUSE_MS = 30_000;
+const breakers = new Map(); // model -> { failures, pausedUntil }
+
+function breaker(model) {
+  if (!breakers.has(model)) breakers.set(model, { failures: 0, pausedUntil: 0 });
+  return breakers.get(model);
+}
 
 export const llmEnabled = () => Boolean(config.llm.apiKey);
-export const circuitOpen = () => Date.now() < aiStats.circuitOpenUntil;
+export const paused = (model) => Date.now() < breaker(model).pausedUntil;
+export const pausedModels = () => [...breakers.keys()].filter(paused);
 
 function recordLatency(ms) {
   aiStats.latencies.push(ms);
@@ -30,12 +31,28 @@ export function latencyP50() {
   return s.length ? s[Math.floor(s.length / 2)] : null;
 }
 
+/** How long a 429 tells us to stay away: its retry-after header, within reason. */
+function retryAfterMs(res) {
+  const seconds = Number(res.headers.get('retry-after'));
+  return seconds > 0 ? Math.min(seconds * 1000, 10 * 60_000) : PAUSE_MS;
+}
+
+/**
+ * Reasoning models (gpt-oss) think before they answer, and that thinking comes
+ * out of max_tokens: ask for little of it, and leave room for it.
+ */
+function reasoningOptions(model, maxTokens) {
+  const effort = config.llm.reasoningEffort || (/gpt-oss/.test(model) ? 'low' : '');
+  return effort ? { reasoning_effort: effort, max_tokens: maxTokens + 400 } : { max_tokens: maxTokens };
+}
+
 /**
  * @returns {Promise<string|null>} the model text, or null on any failure.
  * Callers must treat null as "use your fallback", never as an error to show.
  */
-export async function complete({ purpose, model, system, user, maxTokens = 200, json = false, timeoutMs = config.llm.timeoutMs }) {
-  if (!llmEnabled() || circuitOpen()) return null;
+export async function complete({ purpose, model = config.llm.fastModel, system, user, maxTokens = 200, json = false, timeoutMs = config.llm.timeoutMs }) {
+  if (!llmEnabled() || paused(model)) return null;
+  const state = breaker(model);
   aiStats.calls += 1;
   aiStats.byPurpose[purpose] = (aiStats.byPurpose[purpose] ?? 0) + 1;
   const started = Date.now();
@@ -47,9 +64,9 @@ export async function complete({ purpose, model, system, user, maxTokens = 200, 
       signal: controller.signal,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${config.llm.apiKey}` },
       body: JSON.stringify({
-        model: model ?? config.llm.fastModel,
+        model,
         temperature: 0,
-        max_tokens: maxTokens,
+        ...reasoningOptions(model, maxTokens),
         ...(json ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           { role: 'system', content: system },
@@ -58,29 +75,56 @@ export async function complete({ purpose, model, system, user, maxTokens = 200, 
       }),
     });
     if (res.status === 429) {
+      // Not a fault: the provider said when to come back, so do exactly that.
       aiStats.rateLimited += 1;
-      throw new Error('rate limited');
+      const wait = retryAfterMs(res);
+      state.pausedUntil = Date.now() + wait;
+      log.warn('llm rate limited', { purpose, model, waitMs: wait });
+      return null;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
     const data = await res.json();
     const text = data.choices?.[0]?.message?.content?.trim();
     if (!text) throw new Error('empty completion');
-    consecutiveFailures = 0;
+    state.failures = 0;
     recordLatency(Date.now() - started);
     return text;
   } catch (err) {
     aiStats.failures += 1;
     if (err.name === 'AbortError') aiStats.timeouts += 1;
-    consecutiveFailures += 1;
-    if (consecutiveFailures >= 5) {
-      aiStats.circuitOpenUntil = Date.now() + 30_000;
-      consecutiveFailures = 0;
-      log.warn('llm circuit opened for 30s');
+    state.failures += 1;
+    if (state.failures >= MAX_FAILURES) {
+      state.pausedUntil = Date.now() + PAUSE_MS;
+      state.failures = 0;
+      log.warn('llm circuit opened', { model, forMs: PAUSE_MS });
     }
-    log.warn('llm call failed', { purpose, err: err.message });
+    log.warn('llm call failed', { purpose, model, err: err.message });
     return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Boot check: does the provider still serve the models we are configured for?
+ * Providers retire models, and with fallbacks everywhere that failure is
+ * silent. This makes it loud, in the log and in /api/stats.
+ */
+export async function checkModels() {
+  if (!llmEnabled()) return;
+  try {
+    const res = await fetch(`${config.llm.baseUrl}/models`, {
+      headers: { authorization: `Bearer ${config.llm.apiKey}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ids = ((await res.json()).data ?? []).map((m) => String(m.id).replace(/^models\//, ''));
+    const wanted = [...new Set([config.llm.fastModel, config.llm.smartModel])];
+    aiStats.missingModels = wanted.filter((m) => !ids.includes(m));
+    if (aiStats.missingModels.length) log.error('LLM model not available: set LLM_FAST_MODEL / LLM_SMART_MODEL', { missing: aiStats.missingModels });
+    else log.info('LLM models available', { models: wanted });
+  } catch (err) {
+    log.error('LLM check failed: is LLM_API_KEY right?', { err: err.message });
   }
 }
 

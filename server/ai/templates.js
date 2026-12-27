@@ -41,7 +41,7 @@ export function templateCommentary(ball) {
   } else if (ball.extra?.type === 'nb') {
     line = fill(`No-ball! Free hit coming up.${ball.runs ? ` {batter} adds ${ball.runs} off the bat.` : ''}`, ball);
   } else if (ball.extra?.type === 'lb' || ball.extra?.type === 'b') {
-    line = fill(`${ball.extra.runs} ${ball.extra.type === 'lb' ? 'leg bye' : 'bye'}${ball.extra.runs > 1 ? 's' : ''}, off the pad and away.`, ball);
+    line = fill(`${ball.extra.runs} ${ball.extra.type === 'lb' ? 'leg bye' : 'bye'}${ball.extra.runs > 1 ? 's' : ''}, ${ball.extra.type === 'lb' ? 'off the pad and away' : 'past the bat and past the keeper'}.`, ball);
   } else {
     line = fill(pickFrom(LINES[ball.runs] ?? ['{batter} scores {runs}.']), ball).replace('{runs}', String(ball.runs));
   }

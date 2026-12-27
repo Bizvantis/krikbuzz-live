@@ -13,7 +13,7 @@ import { createChatService } from './services/chat.js';
 import { createRateLimiter } from './services/rateLimiter.js';
 import { seedUsers } from './services/auth.js';
 import { createCommentator, commentaryStats } from './ai/commentary.js';
-import { aiStats, circuitOpen, latencyP50, llmEnabled } from './ai/llm.js';
+import { aiStats, checkModels, latencyP50, llmEnabled, pausedModels } from './ai/llm.js';
 import { askStats } from './ai/ask.js';
 import { moderationStats } from './ai/moderation.js';
 import { Simulator } from './sim/simulator.js';
@@ -132,7 +132,8 @@ async function main() {
     getSimulator: () => simulator,
     aiStatus: () => ({
       enabled: llmEnabled(),
-      circuitOpen: circuitOpen(),
+      pausedModels: pausedModels(),
+      missingModels: aiStats.missingModels,
       calls: aiStats.calls,
       failures: aiStats.failures,
       rateLimited: aiStats.rateLimited,
@@ -145,6 +146,8 @@ async function main() {
   });
   server.on('request', app);
   server.listen(config.port, () => log.info('krikbuzz live listening', { port: config.port, instance: config.instanceId, bus: bus.kind }));
+
+  checkModels();
 
   let shuttingDown = false;
   const shutdown = async (signal) => {
@@ -160,6 +163,8 @@ async function main() {
     await pool.end().catch(() => {});
     process.exit(0);
   };
+  // A stray rejection in a side job (push, summary...) must not end the match.
+  process.on('unhandledRejection', (err) => log.error('unhandled rejection', { err: err?.message ?? String(err) }));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 }

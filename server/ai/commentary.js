@@ -1,17 +1,20 @@
-// AI commentary, one line per ball, off the critical path.
+// AI commentary for every ball, off the critical path.
 // The ball is already stored and broadcast (with a template line) before this
-// runs. A small bounded queue feeds at most 2 concurrent LLM calls; if the LLM
-// falls behind, the oldest jobs are dropped and those balls keep their
-// template line. Nothing here can delay the live feed.
+// runs, so nothing here can delay the live feed.
+//
+// One request covers every ball bowled since the last one. Providers limit
+// requests, not balls: at a ball every 2.5 s, one call per ball would need 24
+// requests a minute. If the model is slow or rate limited, balls simply wait
+// and go in the next batch; only very old ones are dropped, and those keep
+// their template line.
 import { config } from '../config.js';
-import { complete, llmEnabled } from './llm.js';
+import { complete, llmEnabled, parseJson, paused } from './llm.js';
 import { ungroundedNumbers } from './guard.js';
+import { log } from '../log.js';
 
-export const commentaryStats = { requested: 0, generated: 0, dropped: 0, rejected: 0, skippedNoViewers: 0, stale: 0 };
+export const commentaryStats = { requested: 0, generated: 0, requests: 0, dropped: 0, rejected: 0, skippedNoViewers: 0 };
 
-const MAX_QUEUE = 3;
-const MAX_CONCURRENCY = 2;
-const STALE_MS = 10_000;
+const MAX_WAITING = 12;
 
 /** The only data the model sees: the delivery itself. */
 export function ballFacts(ball) {
@@ -39,57 +42,74 @@ export function ballFacts(ball) {
 }
 
 const SYSTEM = `You are a lively Indian TV cricket commentator.
-Write exactly ONE line (max 20 words) about the delivery in DATA.
-Use only DATA: no shot names, field positions, speeds, history or numbers that are not in DATA.
-You may add emotion, crowd atmosphere and the odd Hinglish exclamation (e.g. "Kya shot!").
-Output the line only, no quotes.`;
+DATA is a list of deliveries. For EACH one write exactly ONE line (max 20 words) about that delivery only.
+Use only that delivery's data: no shot names, field positions, speeds, history or numbers that are not in it.
+You may add emotion, crowd atmosphere and the odd Hinglish exclamation (e.g. "Kya shot!"). Vary the wording.
+Reply with JSON only: {"lines": [{"id": <the delivery's id>, "text": "..."}]}`;
 
-export function validateLine(text, facts) {
-  if (!text) return null;
+const names = (facts) => [facts.bowler, facts.batter, facts.playerOut, facts.fielder].filter(Boolean);
+const surname = (name) => name.split(' ').at(-1);
+
+/**
+ * A line is used only if every number in it is in its own ball's data, and it
+ * names nobody from the other balls in the batch (`others`).
+ */
+export function validateLine(text, facts, others = []) {
+  if (typeof text !== 'string') return null;
   const line = text.split('\n')[0].replace(/^["'\s]+|["'\s]+$/g, '').trim();
   if (line.length < 8 || line.length > 180) return null;
   if (ungroundedNumbers(line, facts).length) return null;
+  const mine = names(facts).map(surname);
+  const strangers = others.flatMap(names).map(surname).filter((n) => !mine.includes(n));
+  if (strangers.some((n) => new RegExp(`\\b${n}\\b`, 'i').test(line))) return null;
   return line;
 }
 
-export function createCommentator({ onCommentary, viewerCount }) {
-  const queue = [];
-  let running = 0;
+export function createCommentator({ onCommentary, viewerCount, gapMs = config.llm.commentaryGapMs }) {
+  const waiting = [];
+  let busy = false;
+  let timer = null;
+  let lastRequest = 0;
 
-  async function generate(ball) {
-    if (Date.now() - ball.ts > STALE_MS) {
-      commentaryStats.stale += 1;
-      return;
-    }
-    const facts = ballFacts(ball);
-    const text = await complete({
+  async function writeBatch(balls) {
+    const facts = balls.map(ballFacts);
+    commentaryStats.requests += 1;
+    const reply = await complete({
       purpose: 'commentary',
       model: config.llm.fastModel,
       system: SYSTEM,
-      user: `DATA: ${JSON.stringify(facts)}`,
-      maxTokens: 60,
-      timeoutMs: 3500,
+      user: `DATA: ${JSON.stringify(facts.map((f, i) => ({ id: i + 1, ...f })))}`,
+      maxTokens: 40 + balls.length * 60,
+      json: true,
+      timeoutMs: 8000,
     });
-    const line = validateLine(text, facts);
-    if (!line) {
-      if (text) commentaryStats.rejected += 1;
-      return;
+    const lines = parseJson(reply)?.lines;
+    if (!Array.isArray(lines)) return;
+    for (const [i, ball] of balls.entries()) {
+      const line = validateLine(lines.find((l) => Number(l?.id) === i + 1)?.text, facts[i], facts);
+      if (!line) {
+        commentaryStats.rejected += 1;
+        continue;
+      }
+      commentaryStats.generated += 1;
+      await onCommentary(ball, line);
     }
-    commentaryStats.generated += 1;
-    await onCommentary(ball, line);
   }
 
-  function pump() {
-    while (running < MAX_CONCURRENCY && queue.length) {
-      const ball = queue.shift();
-      running += 1;
-      generate(ball)
-        .catch(() => {})
-        .finally(() => {
-          running -= 1;
-          pump();
-        });
-    }
+  async function flush() {
+    timer = null;
+    // Paused = rate limited: keep the balls and look again shortly.
+    if (paused(config.llm.fastModel)) return schedule(2000);
+    busy = true;
+    lastRequest = Date.now();
+    await writeBatch(waiting.splice(0)).catch((err) => log.warn('commentary failed', { err: err.message }));
+    busy = false;
+    schedule();
+  }
+
+  function schedule(delay = Math.max(0, lastRequest + gapMs - Date.now())) {
+    if (busy || timer || !waiting.length) return;
+    timer = setTimeout(flush, delay);
   }
 
   return {
@@ -101,12 +121,12 @@ export function createCommentator({ onCommentary, viewerCount }) {
         return;
       }
       commentaryStats.requested += 1;
-      queue.push(ball);
-      while (queue.length > MAX_QUEUE) {
-        queue.shift();
+      waiting.push(ball);
+      while (waiting.length > MAX_WAITING) {
+        waiting.shift();
         commentaryStats.dropped += 1;
       }
-      pump();
+      schedule();
     },
   };
 }

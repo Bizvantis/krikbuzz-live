@@ -19,7 +19,7 @@ function battingCard(inn) {
 function bowlingCard(inn) {
   return inn.bowlers.map((b) => {
     const f = bowlerFigures(b);
-    return { name: b.name, overs: f.overs, maidens: b.maidens, runs: b.runs, wickets: b.wickets, economy: f.economy, wides: b.wides, noBalls: b.noBalls };
+    return { name: b.name, overs: f.overs, maidens: b.maidens, runs: b.runs, wickets: b.wickets, economy: f.economy, wides: b.wides, noBalls: b.noBalls, dotBalls: b.dots };
   });
 }
 
@@ -69,6 +69,8 @@ export function inningsFacts(state, inn) {
       nonStriker: batting.find((b) => b.name === inn.nonStriker),
       partnership: `${inn.partnership.runs} runs off ${inn.partnership.balls} balls`,
     };
+    const ballsLeft = state.maxOvers * 6 - inn.legalBalls;
+    facts.remaining = { overs: formatOvers(ballsLeft), balls: ballsLeft, wicketsInHand: 10 - inn.wickets };
     const current = inn.overs[inn.overs.length - 1];
     if (current) facts.currentBowler = current.complete ? null : current.bowler;
   }
@@ -92,6 +94,7 @@ export function matchFacts(state, { previousResult = null, recentBalls = [] } = 
     format: `${state.maxOvers} overs per side`,
     venue: state.venue,
     toss: state.toss,
+    squads: Object.fromEntries(state.teams.map((t) => [t.name, t.players.map((p) => p.name)])),
     gameNumber: state.game,
     status: state.status === 'complete' ? `complete: ${state.result}` : `live, innings ${state.innings.length}`,
     innings: state.innings
