@@ -45,7 +45,7 @@ services:
       - key: LLM_SIGNED # our own AI Worker: requests are signed, no key needed
         value: 'true'
       - key: LLM_BASE_URL # the address of ai-worker/ after `npx wrangler deploy`
-        value: https://krikbuzz-ai.example.workers.dev
+        value: https://krikbuzz-ai.pranaysiddarth23.workers.dev
       - key: LLM_FAST_MODEL
         value: '@cf/meta/llama-3.1-8b-instruct-fp8-fast'
       - key: LLM_SMART_MODEL

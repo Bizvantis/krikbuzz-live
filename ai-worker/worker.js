@@ -4,6 +4,7 @@
 // There is no shared API key to leak. Our server signs each request with a
 // private key only it has (server/ai/signer.js), and this Worker checks the
 // signature with the public key it reads from our server.
+const SERVER_URL = 'https://krikbuzz-live-n8v1.onrender.com'; // whose requests to accept; env.SERVER_URL overrides
 const MODELS = new Set(['@cf/meta/llama-3.1-8b-instruct-fp8-fast', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
 const MAX_BODY = 40_000;
 const MAX_TOKENS = 1200;
@@ -18,7 +19,7 @@ async function publicKey(env, refresh = false) {
   const age = Date.now() - cached.at;
   if (age < REFRESH_MS || (cached.key && !refresh)) return cached.key;
   cached.at = Date.now(); // also limits how often bad signatures can make us ask
-  const res = await fetch(`${env.SERVER_URL}/api/ai/public-key`);
+  const res = await fetch(`${env.SERVER_URL ?? SERVER_URL}/api/ai/public-key`);
   if (res.ok) cached.key = await crypto.subtle.importKey('spki', bytes((await res.json()).publicKey), { name: 'Ed25519' }, false, ['verify']);
   return cached.key;
 }
