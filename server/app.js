@@ -19,19 +19,25 @@ import { BUCKETS } from '../shared/engine.js';
 
 const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/dist');
 
+// Control characters (including NUL, which Postgres rejects) never belong in a name or a message.
+const plainText = (schema) => schema.transform((s) => s.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]+/g, ' ').trim());
+// "4" is fine for clients that send form values; null, true and "" are not numbers.
+const integer = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(z.number().int());
+
 const signupSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
-  password: z.string().min(8, 'must be at least 8 characters').max(128),
-  name: z.string().trim().min(1).max(40),
+  // bcrypt only reads the first 72 bytes, so longer passwords are refused, not truncated.
+  password: z.string().min(6, 'must be at least 6 characters').refine((p) => Buffer.byteLength(p) <= 72, 'must be at most 72 bytes'),
+  name: plainText(z.string()).pipe(z.string().min(1).max(40)),
 });
 const loginSchema = z.object({ email: z.string().trim().toLowerCase().email(), password: z.string().min(1).max(128) });
 const predictionSchema = z.object({
-  innings: z.coerce.number().int().min(1).max(2),
-  over: z.coerce.number().int().min(0),
+  innings: integer.pipe(z.number().min(1).max(2)),
+  over: integer.pipe(z.number().min(0)),
   bucket: z.enum(BUCKETS),
 });
-const chatSchema = z.object({ text: z.string().max(config.chat.maxLength, `max ${config.chat.maxLength} characters`) });
-const askSchema = z.object({ question: z.string().trim().min(2).max(300) });
+const chatSchema = z.object({ text: plainText(z.string().max(config.chat.maxLength, `max ${config.chat.maxLength} characters`)) });
+const askSchema = z.object({ question: plainText(z.string().max(300)).pipe(z.string().min(2)) });
 const simulateSchema = z
   .object({
     action: z.enum(['bowl', 'force', 'pause', 'resume', 'burst', 'speed']).default('bowl'),
@@ -73,8 +79,14 @@ export function createApp({ projections, predictions, chat, bus, hub, presence, 
   }
   app.use('/api', authOptional);
 
-  const authLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many attempts, try again in a minute' } });
-  const askLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many questions, try again in a minute' } });
+  // Per IP, and in India thousands of phones share one carrier-grade NAT address.
+  // So signup is generous, and login counts only failures: password guessing is
+  // slowed down without locking out a stadium full of real fans.
+  const perMinute = (limit, error, extra = {}) =>
+    rateLimit({ windowMs: 60_000, limit, standardHeaders: 'draft-7', legacyHeaders: false, message: { error }, ...extra });
+  const signupLimiter = perMinute(300, 'Too many new accounts from this network, try again in a minute');
+  const loginLimiter = perMinute(30, 'Too many failed logins, try again in a minute', { skipSuccessfulRequests: true });
+  const askLimiter = perMinute(60, 'Too many questions, try again in a minute');
 
   const matchOr404 = (id) => {
     const p = projections.get(id);
@@ -122,10 +134,10 @@ export function createApp({ projections, predictions, chat, bus, hub, presence, 
   });
 
   // ---------- auth ----------
-  app.post('/api/auth/signup', authLimiter, async (req, res) => {
+  app.post('/api/auth/signup', signupLimiter, async (req, res) => {
     res.status(201).json(await signup(parse(signupSchema, req.body)));
   });
-  app.post('/api/auth/login', authLimiter, async (req, res) => {
+  app.post('/api/auth/login', loginLimiter, async (req, res) => {
     res.json(await login(parse(loginSchema, req.body)));
   });
   app.get('/api/auth/me', requireAuth, (req, res) => res.json({ user: req.user }));
@@ -151,10 +163,20 @@ export function createApp({ projections, predictions, chat, bus, hub, presence, 
     const p = matchOr404(req.params.id);
     const since = req.query.since === undefined ? 0 : Number(req.query.since);
     if (!Number.isInteger(since) || since < 0) throw new HttpError(400, 'since must be a non-negative integer');
-    const limit = Math.min(5000, Math.max(1, Number(req.query.limit) || 5000));
-    const balls = await p.ballsSince(since, limit);
-    const last = balls[balls.length - 1]?.seq ?? since;
-    res.json({ balls, latestSeq: p.lastSeq, hasMore: last < p.lastSeq && balls.length === limit });
+    // The contract says "every ball after seq", so there is no silent cap: the
+    // reply is streamed page by page and memory stays flat however long it is.
+    // Clients that want pages pass ?limit= and follow hasMore.
+    const limit = req.query.limit === undefined ? Infinity : Math.max(1, Math.floor(Number(req.query.limit)) || 1);
+    let last = since;
+    const closed = new Promise((resolve) => res.once('close', resolve));
+    res.type('json').write('{"balls":[');
+    for await (const page of p.history(since, limit)) {
+      if (res.destroyed) return;
+      const ok = res.write((last === since ? '' : ',') + page.map((e) => e.wire).join(','));
+      last = page[page.length - 1].seq;
+      if (!ok) await Promise.race([new Promise((resolve) => res.once('drain', resolve)), closed]);
+    }
+    res.end(`],"latestSeq":${p.lastSeq},"hasMore":${last < p.lastSeq}}`);
   });
 
   // ---------- predictions ----------

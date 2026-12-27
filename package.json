@@ -12,14 +12,14 @@
     "dev": "node --watch server/index.js",
     "dev:web": "npm --prefix web run dev",
     "build": "npm --prefix web install --include=dev && npm --prefix web run build",
-    "test": "node --test \"tests/unit/**/*.test.js\"",
+    "test": "node --import ./tests/unit/no-llm.js --test \"tests/unit/**/*.test.js\"",
     "test:contract": "node --test --test-concurrency=1 \"tests/contract/**/*.test.js\"",
     "loadtest": "node scripts/loadtest.js",
     "db:up": "docker compose up -d postgres redis",
     "db:down": "docker compose down"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
+    "bcrypt": "^6.0.0",
     "compression": "^1.7.5",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
@@ -30,6 +30,6 @@
     "pg": "^8.13.1",
     "web-push": "^3.6.7",
     "ws": "^8.18.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   }
 }

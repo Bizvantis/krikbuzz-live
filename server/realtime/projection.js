@@ -47,11 +47,11 @@ export class MatchProjection extends EventEmitter {
     this.lastResult = `Game ${ball.game}, ${s.teams[0].name} vs ${s.teams[1].name}: ${ball.result}`;
   }
 
-  async buildGameState(game) {
+  async buildGameState(game, upToSeq = Number.MAX_SAFE_INTEGER) {
     let state = createGameState(gameSetup(game, this.maxOvers));
     const { rows } = await query(
-      'SELECT payload FROM balls WHERE match_id = $1 AND game = $2 ORDER BY seq',
-      [this.matchId, game],
+      'SELECT payload FROM balls WHERE match_id = $1 AND game = $2 AND seq <= $3 ORDER BY seq',
+      [this.matchId, game, upToSeq],
     );
     for (const { payload } of rows) state = applyBall(state, payload).state;
     return state;
@@ -75,12 +75,12 @@ export class MatchProjection extends EventEmitter {
         'SELECT payload FROM balls WHERE match_id = $1 AND seq > $2 AND seq < $3 ORDER BY seq',
         [this.matchId, this.lastSeq, ball.seq],
       );
-      for (const { payload } of rows) this.applyOne(payload);
+      for (const { payload } of rows) await this.applyOne(payload);
     }
-    this.applyOne(ball);
+    await this.applyOne(ball);
   }
 
-  applyOne(ball) {
+  async applyOne(ball) {
     if (ball.seq <= this.lastSeq) return;
     if (this.state.game !== ball.game || this.state.status === 'complete') {
       this.state = createGameState(gameSetup(ball.game, this.maxOvers));
@@ -88,8 +88,10 @@ export class MatchProjection extends EventEmitter {
     try {
       applyBall(this.state, ball);
     } catch (err) {
-      log.error('projection apply failed, state will rebuild', { seq: ball.seq, err: err.message });
-      this.buildGameState(ball.game).then((s) => (this.state = s));
+      // The ball is already stored, so the log can rebuild the state including
+      // it. Awaited: the next ball must not be applied to a half-built state.
+      log.error('projection apply failed, rebuilding state', { seq: ball.seq, err: err.message });
+      this.state = await this.buildGameState(ball.game, ball.seq);
     }
     const e = this.entry(ball);
     this.ring.push(e);
@@ -102,29 +104,43 @@ export class MatchProjection extends EventEmitter {
 
   /** AI commentary arrived for an earlier ball: patch the ring so replays carry it. */
   patchCommentary(seq, text, source) {
-    const e = this.ring.find((x) => x.seq === seq);
-    if (!e) return;
+    const e = this.ring[seq - (this.ring[0]?.seq ?? 0)];
+    if (e?.seq !== seq) return;
     e.ball = { ...e.ball, commentary: text, commentarySource: source };
     e.wire = JSON.stringify(e.ball);
   }
 
-  /** Balls after `since` from memory, or null if the ring no longer covers it. */
-  fromRing(since) {
+  /** Entries after `since` from memory, or null if the ring no longer covers it. */
+  fromRing(since, limit = Infinity) {
     if (since >= this.lastSeq) return [];
     const first = this.ring[0]?.seq;
     if (first === undefined || since < first - 1) return null;
-    return this.ring.filter((e) => e.seq > since);
+    // The ring has no gaps, so the position follows from the seq: no scan needed.
+    const start = since - first + 1;
+    return this.ring.slice(start, start + limit);
   }
 
-  /** Balls after `since`, from the ring if possible, else from Postgres. */
-  async ballsSince(since, limit = 5000) {
-    const mem = this.fromRing(since);
-    if (mem) return mem.slice(0, limit).map((e) => e.ball);
+  /** The same, from Postgres. */
+  async pageFromDb(since, limit) {
     const { rows } = await query(
       'SELECT payload FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq LIMIT $3',
       [this.matchId, since, limit],
     );
-    return rows.map((r) => r.payload);
+    return rows.map((r) => this.entry(r.payload));
+  }
+
+  /** Every entry after `since`, page by page, so a long history is never all in memory. */
+  async *history(since, limit = Infinity, pageSize = 1000) {
+    let cursor = since;
+    let left = limit;
+    while (left > 0) {
+      const size = Math.min(pageSize, left);
+      const page = this.fromRing(cursor, size) ?? (await this.pageFromDb(cursor, size));
+      if (page.length) yield page;
+      if (page.length < size) return;
+      cursor = page[page.length - 1].seq;
+      left -= page.length;
+    }
   }
 
   /** The first over fans can still predict (shared logic with the browser). */

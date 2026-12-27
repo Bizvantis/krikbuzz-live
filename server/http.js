@@ -20,6 +20,12 @@ export function parse(schema, data) {
 }
 
 export function errorHandler(err, req, res, _next) {
+  if (res.headersSent) {
+    // A streamed reply failed half way. Cut the connection so the client sees an
+    // error, instead of a truncated body that looks like a complete one.
+    log.error('stream failed', { path: req.path, err: err.message });
+    return res.destroy();
+  }
   if (err instanceof HttpError) {
     return res.status(err.status).json({ error: err.message, ...err.extra });
   }

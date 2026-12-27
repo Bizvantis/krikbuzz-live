@@ -1,4 +1,6 @@
-import bcrypt from 'bcryptjs';
+// Native bcrypt hashes on libuv's thread pool. A pure-JS version would hash on the
+// event loop, and a burst of signups would then delay every ball for every fan.
+import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 import { query } from '../db/index.js';
@@ -7,7 +9,7 @@ import { log } from '../log.js';
 
 const DUMMY_HASH = bcrypt.hashSync('timing-equaliser-not-a-password', 10);
 
-const publicUser =(u) => ({ id: u.id, email: u.email, name: u.name, role: u.role });
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, role: u.role });
 
 export function signToken(user) {
   return jwt.sign({ sub: String(user.id), role: user.role, name: user.name }, config.jwtSecret, {

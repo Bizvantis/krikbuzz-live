@@ -13,13 +13,38 @@
 import { WebSocketServer } from 'ws';
 import { log } from '../log.js';
 
+const REPLAY_PAGE = 500;
+
+/** `since` from the URL: null = live only. Anything unusable must still get live balls. */
+export function parseSince(raw, latestSeq) {
+  if (raw === null || raw === '' || !/^-?\d+$/.test(raw)) return null;
+  const since = Math.max(0, Number(raw));
+  // A little ahead of us is normal (another instance was faster). Far ahead means
+  // the client remembers a match log that no longer exists: start it from now,
+  // or it would wait forever for a seq we won't reach.
+  return since > latestSeq + 100 ? latestSeq : since;
+}
+
+/** Resolves once most of what we queued on this socket has left the process. */
+async function drained(ws, lowWater = 128 * 1024) {
+  while (ws.readyState === ws.OPEN && ws.bufferedAmount > lowWater) await new Promise((r) => setTimeout(r, 20));
+}
+
 export function createHub({ server, projections, config, stats }) {
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4096 });
   const rooms = new Map(); // matchId -> Set<client>
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://x');
-    if (url.pathname !== '/ws') return socket.destroy();
+    // Until ws takes over, nobody else handles errors on this raw socket.
+    socket.on('error', () => socket.destroy());
+    let url;
+    try {
+      url = new URL(req.url, 'http://x');
+    } catch {
+      // "GET //" is not a valid URL. An uncaught throw here would take the process down.
+      return socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    }
+    if (url.pathname.replace(/\/$/, '') !== '/ws') return socket.destroy();
     const matchId = url.searchParams.get('matchId') || 'demo';
     const projection = projections.get(matchId);
     if (!projection) {
@@ -31,7 +56,7 @@ export function createHub({ server, projections, config, stats }) {
 
   function onConnection(ws, url, projection) {
     const sinceRaw = url.searchParams.get('since');
-    const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : null;
+    const since = parseSince(sinceRaw, projection.lastSeq);
     const client = {
       ws,
       matchId: projection.matchId,
@@ -68,29 +93,21 @@ export function createHub({ server, projections, config, stats }) {
   async function catchUp(client, projection, since) {
     const from = since;
     let replayed = 0;
-    const mem = projection.fromRing(since);
-    if (mem) {
-      // Synchronous path: nothing can interleave with this loop.
-      for (const e of mem) {
+    // Page through history. Each page comes from the ring buffer, or from
+    // Postgres when the ring doesn't reach back that far. Between pages we wait
+    // for the socket to drain: a long replay to a phone on 4G must be paced,
+    // not mistaken for a slow consumer and cut off.
+    while (client.ws.readyState === client.ws.OPEN) {
+      const page = projection.fromRing(client.lastSeq, REPLAY_PAGE) ?? (await projection.pageFromDb(client.lastSeq, REPLAY_PAGE));
+      for (const e of page) {
         safeSend(client, e.wire);
         client.lastSeq = e.seq;
         replayed += 1;
       }
-    } else {
-      // Cold path: page through Postgres while live balls are buffered.
-      let cursor = since;
-      for (;;) {
-        const balls = await projection.ballsSince(cursor, 1000);
-        if (!balls.length) break;
-        for (const b of balls) {
-          safeSend(client, JSON.stringify(b));
-          client.lastSeq = b.seq;
-          replayed += 1;
-        }
-        cursor = balls[balls.length - 1].seq;
-        if (balls.length < 1000) break;
-      }
+      if (page.length < REPLAY_PAGE) break;
+      await drained(client.ws);
     }
+    // No await from here to `live = true`, so no ball can slip in between.
     for (const msg of client.buffer) deliver(client, msg);
     client.buffer = [];
     client.live = true;

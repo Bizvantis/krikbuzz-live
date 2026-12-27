@@ -26,6 +26,8 @@ services:
         value: '2500'
       - key: SIM_OVERS
         value: '10'
+      - key: BALL_RETENTION_HOURS # drops finished games older than this; 0 = keep everything
+        value: '48'
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD
